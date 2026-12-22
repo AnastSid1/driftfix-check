@@ -10,7 +10,12 @@ from bs4 import BeautifulSoup, Comment, NavigableString, Tag
 from driftfix_check.redact import redact_html
 
 # Tags removed entirely (no selector value for repair).
-_DROP_TAGS = frozenset({"script", "style", "svg", "noscript", "iframe", "canvas", "template"})
+_DROP_TAGS = frozenset(
+    {"script", "style", "svg", "noscript", "iframe", "canvas", "template", "head"}
+)
+
+# Landmark chrome removed before content prioritization.
+_CHROME_TAGS = frozenset({"nav", "header", "footer", "aside"})
 
 # Attributes kept because they are selector / structure signals.
 _KEEP_ATTR_EXACT = frozenset(
@@ -42,9 +47,22 @@ _KEEP_ATTR_EXACT = frozenset(
 _DATA_URI_RE = re.compile(r"data:[^;]+;base64,[A-Za-z0-9+/=]+", re.I)
 _WS_RE = re.compile(r"\s+")
 
-# Max identical sibling elements kept as representatives.
-_MAX_SIBLING_SAMPLE = 2
-_TEXT_MAX = 80
+# Max identical sibling elements kept as representatives (2–3 cards).
+_MAX_SIBLING_SAMPLE = 3
+# Short sample leaf text so repair can see title/price/spec formatting.
+_TEXT_MAX = 60
+
+# Class/id tokens that mark non-content chrome (modals, cookies, announcements).
+_CHROME_TOKEN_RE = re.compile(
+    r"(?:^|[\s_-])(?:modal|dialog|cookie|consent|newsletter|announcement|"
+    r"promo-banner|currency-picker|currency-selector|captcha-bootstrap)(?:$|[\s_-])",
+    re.I,
+)
+
+_CONTACT_FORM_HINT_RE = re.compile(
+    r"contact|newsletter|subscribe|signup|sign-up|mailing",
+    re.I,
+)
 
 
 def _is_keep_attr(name: str) -> bool:
@@ -88,6 +106,41 @@ def _signature(tag: Tag) -> tuple:
     return (tag.name, classes, tag.get("itemprop"), tag.get("role"), tag.get("data-testid"))
 
 
+def _attr_blob(tag: Tag) -> str:
+    parts: list[str] = []
+    if tag.has_attr("id"):
+        parts.append(str(tag.get("id")))
+    if tag.has_attr("class"):
+        classes = tag.get("class")
+        if isinstance(classes, list):
+            parts.extend(str(c) for c in classes)
+        else:
+            parts.append(str(classes))
+    if tag.has_attr("role"):
+        parts.append(str(tag.get("role")))
+    return " ".join(parts)
+
+
+def _is_chrome_element(tag: Tag) -> bool:
+    if tag.name in _CHROME_TAGS:
+        return True
+    role = (tag.get("role") or "").lower()
+    if role in {"dialog", "alertdialog", "banner", "contentinfo", "navigation", "complementary"}:
+        return True
+    return bool(_CHROME_TOKEN_RE.search(_attr_blob(tag)))
+
+
+def _is_standalone_chrome_form(tag: Tag) -> bool:
+    if tag.name != "form":
+        return False
+    blob = _attr_blob(tag)
+    action = str(tag.get("action") or "")
+    # Keep search forms inside main content; drop contact/newsletter chrome forms.
+    if _CONTACT_FORM_HINT_RE.search(blob) or _CONTACT_FORM_HINT_RE.search(action):
+        return True
+    return bool(_CHROME_TOKEN_RE.search(blob))
+
+
 def _prune_attrs(tag: Tag) -> None:
     for attr in list(tag.attrs):
         if not _is_keep_attr(attr):
@@ -105,9 +158,9 @@ def _prune_attrs(tag: Tag) -> None:
                 tag.attrs[attr] = _DATA_URI_RE.sub("data:[redacted]", val)
 
 
-def _collapse_siblings(parent: Tag) -> None:
+def _collapse_siblings(parent: Tag, max_sample: int = _MAX_SIBLING_SAMPLE) -> None:
     children = [c for c in parent.children if isinstance(c, Tag)]
-    if len(children) <= _MAX_SIBLING_SAMPLE:
+    if len(children) <= max_sample:
         return
 
     groups: dict[tuple, list[Tag]] = {}
@@ -121,36 +174,84 @@ def _collapse_siblings(parent: Tag) -> None:
 
     for sig in order:
         group = groups[sig]
-        if len(group) <= _MAX_SIBLING_SAMPLE:
+        if len(group) <= max_sample:
             continue
         # Keep first N, remove the rest, insert a comment marker once.
-        keep = group[:_MAX_SIBLING_SAMPLE]
-        drop = group[_MAX_SIBLING_SAMPLE:]
+        keep = group[:max_sample]
+        drop = group[max_sample:]
         for node in drop:
             node.decompose()
         marker = Comment(f" pruned {len(drop)} similar <{sig[0]}> siblings ")
         keep[-1].insert_after(marker)
 
 
-def _walk_prune(soup: BeautifulSoup) -> None:
-    # Remove comments
+def _strip_chrome(soup: BeautifulSoup) -> None:
+    """Remove non-content chrome before any budget trimming."""
     for comment in soup.find_all(string=lambda t: isinstance(t, Comment)):
         comment.extract()
 
     for tag in soup.find_all(_DROP_TAGS):
         tag.decompose()
 
-    # Strip inline base64 data URIs in remaining attrs / text
+    # Landmark chrome
+    for tag in list(soup.find_all(_CHROME_TAGS)):
+        tag.decompose()
+
+    # Modals / dialogs / cookie / announcement bars / captcha bootstrap chrome
+    for tag in list(soup.find_all(True)):
+        if not isinstance(tag, Tag) or tag.parent is None:
+            continue
+        if _is_chrome_element(tag):
+            tag.decompose()
+            continue
+        if _is_standalone_chrome_form(tag):
+            tag.decompose()
+
+
+def _find_main(soup: BeautifulSoup) -> Tag | None:
+    main = soup.find("main")
+    if isinstance(main, Tag):
+        return main
+    main = soup.find(attrs={"role": "main"})
+    if isinstance(main, Tag):
+        return main
+    return None
+
+
+def _promote_main(soup: BeautifulSoup) -> None:
+    """Prefer ``<main>`` / ``[role=main]`` as the body content when present."""
+    main = _find_main(soup)
+    body = soup.body
+    if main is None or body is None:
+        return
+    # Already the only meaningful child — nothing to do.
+    body_kids = [c for c in body.children if isinstance(c, Tag)]
+    if body_kids == [main]:
+        return
+    # Move main to the front and drop other top-level chrome leftovers.
+    main.extract()
+    for kid in list(body.children):
+        if isinstance(kid, Tag):
+            kid.decompose()
+        elif isinstance(kid, NavigableString) and not isinstance(kid, Comment):
+            if not str(kid).strip():
+                kid.extract()
+            else:
+                kid.extract()
+    body.insert(0, main)
+
+
+def _walk_prune(soup: BeautifulSoup) -> None:
     for tag in soup.find_all(True):
         _prune_attrs(tag)
 
-    # Collapse repetitive siblings bottom-up
+    # Collapse repetitive siblings bottom-up (keep 2–3 representative cards)
     for tag in list(soup.find_all(True)):
         if tag.parent is None and tag is not soup:
             continue
         _collapse_siblings(tag)
 
-    # Trim text nodes
+    # Retain short sample leaf text (title/price/spec formatting)
     for node in list(soup.find_all(string=True)):
         if isinstance(node, Comment):
             continue
@@ -167,48 +268,86 @@ def _walk_prune(soup: BeautifulSoup) -> None:
 
 
 def _serialize(soup: BeautifulSoup) -> str:
-    # Prefer compact HTML
     return str(soup)
 
 
-def _aggressive_trim(soup: BeautifulSoup, max_bytes: int) -> str:
-    """If still over budget, drop deep leaf text and extra body children."""
-    html = _serialize(soup)
-    if len(html.encode("utf-8")) <= max_bytes:
-        return html
+def _byte_len(soup: BeautifulSoup) -> int:
+    return len(_serialize(soup).encode("utf-8"))
 
-    # Drop remaining comments
+
+def _shorten_texts(soup: BeautifulSoup, max_len: int) -> None:
+    for node in list(soup.find_all(string=True)):
+        if isinstance(node, Comment) or not isinstance(node, NavigableString):
+            continue
+        text = _WS_RE.sub(" ", str(node)).strip()
+        if not text:
+            node.extract()
+            continue
+        if len(text) > max_len:
+            node.replace_with(text[: max_len - 1] + "…")
+
+
+def _aggressive_trim(soup: BeautifulSoup, max_bytes: int) -> str:
+    """Shrink under budget while preserving representative content cards + sample text."""
+    if _byte_len(soup) <= max_bytes:
+        return _serialize(soup)
+
+    # 1) Drop remaining comments
     for comment in soup.find_all(string=lambda t: isinstance(t, Comment)):
         comment.extract()
+    if _byte_len(soup) <= max_bytes:
+        return _serialize(soup)
 
-    # Remove text from deep leaves first
-    for tag in reversed(list(soup.find_all(True))):
-        if len(_serialize(soup).encode("utf-8")) <= max_bytes:
+    # 2) Reduce sibling samples gradually (3 → 2 → 1) but keep at least one card
+    for sample in (2, 1):
+        if _byte_len(soup) <= max_bytes:
             break
-        texts = [
-            c
-            for c in tag.children
-            if isinstance(c, NavigableString) and not isinstance(c, Comment)
-        ]
-        for t in texts:
-            t.extract()
+        for tag in list(soup.find_all(True)):
+            _collapse_siblings(tag, max_sample=sample)
+        if _byte_len(soup) <= max_bytes:
+            return _serialize(soup)
 
-    html = _serialize(soup)
-    if len(html.encode("utf-8")) <= max_bytes:
-        return html
+    # 3) Shorten leaf text further, but keep a small sample (never strip all text)
+    for limit in (40, 24, 12):
+        if _byte_len(soup) <= max_bytes:
+            break
+        _shorten_texts(soup, limit)
+    if _byte_len(soup) <= max_bytes:
+        return _serialize(soup)
 
-    # Keep only head + truncated body children
+    # 4) Drop non-main body children first (preserve main / role=main)
     body = soup.body
+    main = _find_main(soup)
     if body:
         kids = [c for c in list(body.children) if isinstance(c, Tag)]
-        while kids and len(_serialize(soup).encode("utf-8")) > max_bytes:
-            kids[-1].decompose()
-            kids.pop()
+        # Drop from the edges, skipping main
+        removable = [k for k in kids if k is not main]
+        while removable and _byte_len(soup) > max_bytes:
+            removable.pop().decompose()
+
+    if _byte_len(soup) <= max_bytes:
+        return _serialize(soup)
+
+    # 5) If still over budget inside main, drop deepest non-repeating leaves carefully
+    #    but leave sample text on remaining cards.
+    if main is not None:
+        # Remove non-card decorative nodes deeper in the tree
+        for tag in reversed(list(main.find_all(True))):
+            if _byte_len(soup) <= max_bytes:
+                break
+            # Don't destroy the last representative of a repeating signature group
+            parent = tag.parent
+            if not isinstance(parent, Tag):
+                continue
+            siblings = [c for c in parent.children if isinstance(c, Tag)]
+            same = [c for c in siblings if _signature(c) == _signature(tag)]
+            if len(same) > 1 and tag is same[-1]:
+                tag.decompose()
 
     html = _serialize(soup)
     raw = html.encode("utf-8")
     if len(raw) > max_bytes:
-        # Hard byte cut as last resort (still valid-enough for inspection)
+        # Hard byte cut as last resort
         cut = raw[: max_bytes - 20]
         html = cut.decode("utf-8", errors="ignore") + "<!-- truncated -->"
     return html
@@ -222,11 +361,10 @@ def prune_dom(
 ) -> str:
     """Prune HTML into a structural snapshot that fits under ``max_bytes``.
 
-    Removes ``<script>``, ``<style>``, ``<svg>``, ``<noscript>``, comments,
-    inline base64 data URIs, and repetitive sibling items (keeping a small
-    representative sample). Preserves selector-relevant attributes
-    (``id``, ``class``, ``data-*``, ``itemprop``, ``aria-label``, href path
-    skeleton, etc.).
+    Strips non-content chrome first (``<head>``, nav/header/footer, scripts,
+    modals, cookie/announcement bars), prioritizes ``<main>`` / ``[role=main]``
+    and repeating card/item subtrees (keeping 2–3 representatives), and retains
+    short sample leaf text so repair can see title/price formatting.
 
     When ``redact`` is True (default), PII/secrets are masked first via
     :func:`redact_html`.
@@ -241,6 +379,8 @@ def prune_dom(
         working, _ = redact_html(working)
 
     soup = BeautifulSoup(working, "lxml")
+    _strip_chrome(soup)
+    _promote_main(soup)
     _walk_prune(soup)
 
     # Also collapse top-level repetitive lists / grids
@@ -250,8 +390,7 @@ def prune_dom(
         for child in list(root.find_all(True, recursive=False)):
             _collapse_siblings(child)
 
-    result = _aggressive_trim(soup, max_bytes)
-    return result
+    return _aggressive_trim(soup, max_bytes)
 
 
 def prune_dom_with_stats(

@@ -8,46 +8,58 @@ from typing import Any
 
 from driftfix_check.models import FailureClassification
 
-# Anti-bot / challenge signatures (case-insensitive substring or regex).
-_ANTI_BOT_SUBSTRINGS: tuple[str, ...] = (
+# HTTP statuses where challenge/block signatures are authoritative.
+_BLOCK_STATUSES = frozenset({403, 429, 503})
+
+# Genuine full-page interstitial / challenge markers (case-insensitive).
+# These are strong enough to flag HTTP 200 when the body is a small interstitial
+# with zero extracted items. Deliberately excludes bare "captcha"/"recaptcha"/
+# "cloudflare"/"cf-ray" which appear on normal CDN-proxied catalog pages.
+_STRONG_INTERSTITIAL_SUBSTRINGS: tuple[str, ...] = (
     "cf-browser-verification",
     "cf-challenge",
     "cf-turnstile",
     "challenge-platform",
     "cdn-cgi/challenge",
-    "cloudflare",
     "attention required! | cloudflare",
     "just a moment",
     "checking your browser",
     "enable javascript and cookies",
-    "datadome",
-    "dd.js",
     "geo.captcha-delivery.com",
-    "akamai",
-    "akamai-bm",
-    "_abck",
-    "perimeterx",
     "px-captcha",
     "human challenge",
-    "captcha",
-    "recaptcha",
-    "hcaptcha",
     "verify you are human",
     "are you a robot",
     "bot detection",
-    "access denied",
     "please wait while we verify",
     "js challenge",
 )
 
-_ANTI_BOT_HEADER_KEYS: tuple[str, ...] = (
-    "cf-ray",
+# Weaker challenge/block tokens — only meaningful on block statuses (or with
+# cf-mitigated: challenge), and only when found outside <script> tags / chrome.
+_WEAK_CHALLENGE_SUBSTRINGS: tuple[str, ...] = (
+    "captcha",
+    "recaptcha",
+    "hcaptcha",
+    "datadome",
+    "dd.js",
+    "perimeterx",
+    "akamai-bm",
+    "_abck",
+    "access denied",
+)
+
+# Headers that indicate an active challenge. ``cf-ray`` alone is NOT included —
+# every Cloudflare/CDN-proxied site sends it on healthy HTTP 200 responses.
+_STRONG_ANTI_BOT_HEADERS: tuple[str, ...] = (
     "cf-mitigated",
     "cf-challenge",
     "x-datadome",
     "x-px",
-    "x-akamai-transformed",
 )
+
+# Soft size ceiling for "small interstitial" bodies (typical challenge pages).
+_INTERSTITIAL_MAX_BYTES = 25_000
 
 _RATE_LIMIT_BODY: tuple[str, ...] = (
     "rate limit",
@@ -68,6 +80,17 @@ _LOGIN_WALL_SUBSTRINGS: tuple[str, ...] = (
     "forbidden",
 )
 
+_SCRIPT_OR_STYLE_RE = re.compile(
+    r"<(script|style)\b[^>]*>.*?</\1\s*>",
+    re.IGNORECASE | re.DOTALL,
+)
+_MODAL_OR_CHROME_RE = re.compile(
+    r"<[^>]+\b(?:id|class)\s*=\s*[\"'][^\"']*"
+    r"(?:modal|cookie|newsletter|contact-form|captcha-bootstrap)"
+    r"[^\"']*[\"'][^>]*>.*?</[^>]+>",
+    re.IGNORECASE | re.DOTALL,
+)
+
 
 def _normalize_headers(headers: Mapping[str, Any] | None) -> dict[str, str]:
     if not headers:
@@ -79,24 +102,103 @@ def _html_blob(html: str | None) -> str:
     return (html or "").lower()
 
 
-def _find_anti_bot_evidence(html: str | None, headers: dict[str, str]) -> list[str]:
+def _html_without_scripts_and_chrome(html: str | None) -> str:
+    """Lowercased HTML with scripts/styles and modal/cookie chrome removed.
+
+    Prevents hidden contact-form reCAPTCHA widgets and ``#captcha-bootstrap``
+    loaders from looking like full-page anti-bot walls.
+    """
+    text = html or ""
+    text = _SCRIPT_OR_STYLE_RE.sub(" ", text)
+    text = _MODAL_OR_CHROME_RE.sub(" ", text)
+    return text.lower()
+
+
+def _body_bytes(html: str | None) -> int:
+    if not html:
+        return 0
+    return len(html.encode("utf-8"))
+
+
+def _is_small_interstitial(html: str | None) -> bool:
+    return 0 < _body_bytes(html) <= _INTERSTITIAL_MAX_BYTES
+
+
+def _cf_mitigated_challenge(headers: dict[str, str]) -> bool:
+    value = headers.get("cf-mitigated", "")
+    return "challenge" in value.lower()
+
+
+def _find_anti_bot_evidence(
+    status_code: int | None,
+    html: str | None,
+    headers: dict[str, str],
+    *,
+    item_count: int | None,
+) -> list[str]:
+    """Collect anti-bot evidence using status-aware rules.
+
+    Rules
+    -----
+    - Never treat ``cf-ray`` alone as anti-bot (especially on HTTP 200).
+    - Never treat bare ``captcha`` / ``recaptcha`` inside ``<script>`` tags,
+      contact/footer modals, or content-rich HTTP 200 pages as a block.
+    - Flag when:
+      (a) status is 403/429/503 with challenge signatures, or ``cf-mitigated:
+          challenge``, OR
+      (b) a genuine small full-page interstitial (strong markers) with
+          0 extracted items.
+    """
     evidence: list[str] = []
     blob = _html_blob(html)
-    for needle in _ANTI_BOT_SUBSTRINGS:
-        if needle in blob:
-            evidence.append(f"anti-bot HTML signature: {needle!r}")
-            break  # one HTML hit is enough for evidence; keep scanning headers
+    visible = _html_without_scripts_and_chrome(html)
+    zero_items = item_count is not None and item_count == 0
 
-    for key in _ANTI_BOT_HEADER_KEYS:
+    if _cf_mitigated_challenge(headers):
+        evidence.append(
+            f"anti-bot response header: cf-mitigated={headers['cf-mitigated']!r}"
+        )
+
+    for key in _STRONG_ANTI_BOT_HEADERS:
+        if key == "cf-mitigated":
+            continue  # already handled with value check
         if key in headers:
             evidence.append(f"anti-bot response header: {key}={headers[key]!r}")
 
-    # Cloudflare often sets cf-ray even on soft challenges
-    cf_body = any(
-        s in blob for s in ("challenge", "turnstile", "just a moment", "checking your browser")
+    strong_hits = [s for s in _STRONG_INTERSTITIAL_SUBSTRINGS if s in blob]
+    weak_hits = [s for s in _WEAK_CHALLENGE_SUBSTRINGS if s in visible]
+
+    on_block_status = status_code in _BLOCK_STATUSES
+    interstitial_200 = (
+        (status_code is None or status_code == 200)
+        and bool(strong_hits)
+        and _is_small_interstitial(html)
+        and (zero_items or item_count is None)
     )
-    if "cf-ray" in headers and cf_body and not any("cf-ray" in e for e in evidence):
-        evidence.append(f"cloudflare challenge headers/body (cf-ray={headers['cf-ray']!r})")
+
+    if on_block_status:
+        for needle in strong_hits[:1]:
+            evidence.append(f"anti-bot HTML signature: {needle!r}")
+        for needle in weak_hits[:1]:
+            evidence.append(f"anti-bot HTML signature: {needle!r}")
+        # cf-ray is supporting evidence only alongside other challenge signals
+        if "cf-ray" in headers and (strong_hits or weak_hits or evidence):
+            evidence.append(f"anti-bot response header: cf-ray={headers['cf-ray']!r}")
+    elif interstitial_200:
+        for needle in strong_hits[:1]:
+            evidence.append(f"anti-bot HTML signature: {needle!r}")
+        if "cf-ray" in headers:
+            evidence.append(
+                f"cloudflare challenge headers/body (cf-ray={headers['cf-ray']!r})"
+            )
+    elif _cf_mitigated_challenge(headers) or (
+        any(k in headers for k in ("cf-challenge", "x-datadome", "x-px"))
+        and (zero_items or item_count is None)
+        and _is_small_interstitial(html)
+        and strong_hits
+    ):
+        for needle in strong_hits[:1]:
+            evidence.append(f"anti-bot HTML signature: {needle!r}")
 
     return evidence
 
@@ -168,12 +270,12 @@ def classify_failure(
         evidence.extend(rate_evidence or ["HTTP status 429"])
         return FailureClassification.RATE_LIMITED, _uniq(codes), _uniq(evidence)
 
-    # 2) Anti-bot / challenge walls (even on HTTP 200 or 403)
-    anti_bot = _find_anti_bot_evidence(html, hdrs)
+    # 2) Anti-bot / challenge walls (status-aware; never cf-ray-alone on 200)
+    anti_bot = _find_anti_bot_evidence(
+        status_code, html, hdrs, item_count=item_count
+    )
     if anti_bot:
         # Distinguish bare 403 "access denied" without challenge from real anti-bot.
-        # If we only matched generic "access denied" / "forbidden" and status is 401/403
-        # with no other challenge markers, fall through to AUTH.
         challenge_like = [
             e
             for e in anti_bot

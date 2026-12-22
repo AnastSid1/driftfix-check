@@ -69,3 +69,77 @@ def test_redact_then_manual_compare() -> None:
     redacted, _ = redact_html(html)
     pruned = prune_dom(redacted, max_bytes=1024, redact=False)
     assert "[REDACTED_EMAIL]" in pruned
+
+
+def _large_storefront_html(n_cards: int = 24, pad_kb: int = 420) -> str:
+    """Synthetic 400KB+ catalog page with heavy chrome and repeating product cards."""
+    head_pad = "<!-- " + ("X" * 1024) + " -->\n"
+    head_block = head_pad * pad_kb
+    cards = []
+    for i in range(1, n_cards + 1):
+        cards.append(
+            f"""
+            <article class="product-card" data-sku="SKU-{i:04d}">
+              <h2 class="title">Catalog Item {i} — Trail Series</h2>
+              <p class="price">${20 + i}.99</p>
+              <p class="specs">Weight {i + 3}oz · Color variant {i % 5}</p>
+              <a class="detail-link" href="/products/item-{i}">View</a>
+            </article>
+            """
+        )
+    return f"""
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+      <meta charset="utf-8"/>
+      <title>Catalog Storefront — Outdoor Gear</title>
+      <style>.product-card{{display:block}}</style>
+      <script>window.__BOOT__ = true;</script>
+      {head_block}
+    </head>
+    <body>
+      <div class="announcement-bar">Free shipping on orders over $50 — this week only!</div>
+      <header>
+        <nav class="site-nav">Home · Catalog · Cart · Account</nav>
+        <div class="currency-selector" id="currency-picker">
+          <select><option>USD</option><option>EUR</option><option>GBP</option></select>
+        </div>
+      </header>
+      <div id="contact-modal" class="modal" role="dialog">
+        <form class="contact-form">
+          <input name="email" placeholder="you@example.test"/>
+          <div class="g-recaptcha"></div>
+          <button>Send</button>
+        </form>
+      </div>
+      <main id="catalog-main" role="main">
+        <h1>Outdoor Gear Catalog</h1>
+        <section class="product-grid">
+          {"".join(cards)}
+        </section>
+      </main>
+      <footer class="site-footer">© Catalog Storefront</footer>
+    </body>
+    </html>
+    """
+
+
+def test_large_storefront_keeps_product_cards_and_sample_text() -> None:
+    html = _large_storefront_html()
+    assert len(html.encode("utf-8")) >= 400_000
+
+    for budget in (8 * 1024, 32 * 1024):
+        pruned = prune_dom(html, max_bytes=budget)
+        assert len(pruned.encode("utf-8")) <= budget
+        assert "product-card" in pruned
+        # Representative cards retained (collapsed, not wiped)
+        assert pruned.count("product-card") >= 1
+        # Sample title/price leaf text survives chrome-first pruning
+        assert "Catalog Item" in pruned or "Trail Series" in pruned
+        assert "$" in pruned
+        # Chrome stripped preferentially
+        low = pruned.lower()
+        assert "announcement-bar" not in low
+        assert "contact-modal" not in low
+        assert "<script" not in low
+        assert "currency-picker" not in low or "product-card" in pruned

@@ -143,3 +143,39 @@ def test_anti_bot_overrides_zero_items() -> None:
         headers={"cf-ray": "abc-IAD", "server": "cloudflare"},
     )
     assert result.classification is FailureClassification.ANTI_BOT_BLOCK
+
+
+def test_types_alias_for_field_types() -> None:
+    items = [{"title": "A", "price": 10}]
+    result = check(
+        items,
+        schema={"types": {"title": "string", "price": "number"}, "required_fields": ["title"]},
+        min_items=1,
+        status_code=200,
+        html="<html><body>ok</body></html>",
+    )
+    assert result.ok is True
+
+
+def test_unknown_schema_key_raises() -> None:
+    with pytest.raises(ValueError, match="Unknown schema key"):
+        check(
+            [{"title": "A"}],
+            schema={"typo_fields": {"title": "string"}},
+            min_items=1,
+            status_code=200,
+            html="<html></html>",
+        )
+
+
+def test_fields_alias_still_works() -> None:
+    items = [{"title": "A", "price": 3}]
+    result = check(
+        items,
+        schema={"fields": {"title": "string", "price": "number"}},
+        required_fields=["title", "price"],
+        min_items=1,
+        status_code=200,
+        html="<html><body>ok</body></html>",
+    )
+    assert result.ok is True
