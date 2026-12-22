@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any
@@ -51,6 +51,14 @@ _KNOWN_SCHEMA_KEYS = frozenset(
 )
 
 
+def _coerce_html(html: str | bytes | None) -> str | None:
+    if html is None:
+        return None
+    if isinstance(html, bytes):
+        return html.decode("utf-8", errors="replace")
+    return str(html)
+
+
 def _item_to_dict(item: Any) -> dict[str, Any]:
     if item is None:
         return {}
@@ -86,10 +94,44 @@ def _item_to_dict(item: Any) -> dict[str, Any]:
     )
 
 
-def _normalize_items(items: Sequence[Any] | None) -> list[dict[str, Any]]:
+def _normalize_items(
+    items: Sequence[Any] | Iterable[Any] | None,
+) -> tuple[list[dict[str, Any]], list[SchemaError]]:
     if items is None:
-        return []
-    return [_item_to_dict(it) for it in items]
+        return [], []
+    if isinstance(items, (str, bytes)):
+        raise TypeError(
+            "items must be a sequence of records, not a bare str/bytes payload"
+        )
+    rows: list[dict[str, Any]] = []
+    errors: list[SchemaError] = []
+    for idx, it in enumerate(items):
+        try:
+            row = _item_to_dict(it)
+        except TypeError as exc:
+            errors.append(
+                SchemaError(
+                    item_index=idx,
+                    field="",
+                    message=f"invalid item: {exc}",
+                    expected="dict, dataclass, or Pydantic model",
+                    actual=type(it).__name__,
+                )
+            )
+            continue
+        if not isinstance(row, dict):
+            errors.append(
+                SchemaError(
+                    item_index=idx,
+                    field="",
+                    message="item did not normalize to a mapping",
+                    expected="dict-like record",
+                    actual=type(row).__name__,
+                )
+            )
+            continue
+        rows.append(row)
+    return rows, errors
 
 
 def _schema_from_pydantic(model: Any) -> dict[str, Any]:
@@ -208,6 +250,8 @@ def _is_null(value: Any) -> bool:
 def _type_ok(value: Any, expected: str) -> bool:
     if _is_null(value):
         return True  # null handled separately
+    if isinstance(value, (dict, list, tuple, set)):
+        return False
     exp = expected.strip().lower()
     if exp.startswith(_PATTERN_PREFIX):
         pattern = expected[len(_PATTERN_PREFIX) :]
@@ -241,7 +285,7 @@ def _compute_null_rates(
 
 
 def check(
-    items: Sequence[Any] | None = None,
+    items: Sequence[Any] | Iterable[Any] | None = None,
     schema: Any = None,
     *,
     html: str | None = None,
@@ -301,10 +345,13 @@ def check(
     )
     field_types: dict[str, str] = dict(schema_dict.get("field_types") or {})
 
-    rows = _normalize_items(items)
+    html = _coerce_html(html)
+    rows, item_errors = _normalize_items(items)
     item_count = len(rows)
     reason_codes: list[str] = []
-    schema_errors: list[SchemaError] = []
+    schema_errors: list[SchemaError] = list(item_errors)
+    if item_errors:
+        reason_codes.append("INVALID_ITEMS")
 
     # Track fields for null-rate: required + typed fields + union of keys seen
     observed: list[str] = []

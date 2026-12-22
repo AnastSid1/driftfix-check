@@ -179,3 +179,77 @@ def test_fields_alias_still_works() -> None:
         html="<html><body>ok</body></html>",
     )
     assert result.ok is True
+
+
+def test_malformed_items_collected_not_raised() -> None:
+    items = [{"title": "ok"}, "not-a-dict", 42]
+    result = check(
+        items,
+        required_fields=["title"],
+        min_items=1,
+        status_code=200,
+        html="<html><body>page</body></html>",
+    )
+    assert result.ok is False
+    assert "INVALID_ITEMS" in result.reason_codes
+    assert result.item_count == 1
+    assert any("invalid item" in e.message for e in result.schema_errors)
+
+
+def test_generator_items() -> None:
+    def rows():
+        yield {"title": "A", "price": 1}
+
+    result = check(
+        rows(),
+        required_fields=["title", "price"],
+        min_items=1,
+        status_code=200,
+        html="<html><body>ok</body></html>",
+    )
+    assert result.ok is True
+    assert result.item_count == 1
+
+
+def test_currency_string_fails_number_type() -> None:
+    items = [{"price": "$1,299.00"}, {"price": "€45,000"}]
+    result = check(
+        items,
+        schema={"field_types": {"price": "number"}},
+        required_fields=["price"],
+        min_items=1,
+        status_code=200,
+        html="<html></html>",
+    )
+    assert result.ok is False
+    assert "TYPE_MISMATCH" in result.reason_codes
+    assert all(e.field == "price" for e in result.schema_errors)
+
+
+def test_nested_value_type_mismatch() -> None:
+    items = [{"meta": {"nested": True}}]
+    result = check(
+        items,
+        schema={"field_types": {"meta": "string"}},
+        required_fields=["meta"],
+        min_items=1,
+        status_code=200,
+        html="<html></html>",
+    )
+    assert "TYPE_MISMATCH" in result.reason_codes
+
+
+def test_binary_html_coercion() -> None:
+    result = check(
+        [{"title": "A"}],
+        required_fields=["title"],
+        min_items=1,
+        status_code=200,
+        html=b"<html><body>ok</body></html>",
+    )
+    assert result.ok is True
+
+
+def test_bare_string_items_raises() -> None:
+    with pytest.raises(TypeError, match="bare str/bytes"):
+        check("not-items", min_items=1, status_code=200, html="<html></html>")
