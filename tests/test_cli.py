@@ -1,0 +1,163 @@
+"""CLI smoke tests for ``driftfix`` subcommands."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from driftfix_check.cli import main
+from helpers import FIXTURES_ROOT
+
+
+def test_cli_init(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert main(["init"]) == 0
+    assert (tmp_path / ".driftfix.yml").is_file()
+    assert main(["init"]) == 1  # exists
+    assert main(["init", "--force"]) == 0
+
+
+def test_cli_check_healthy(tmp_path: Path) -> None:
+    items = [
+        {
+            "title": "Backend Engineer",
+            "company": "Northwind Labs",
+            "location": "Remote",
+            "url": "https://jobs.example.test/postings/backend-engineer-42",
+            "salary_min": 120000,
+        },
+        {
+            "title": "Data Platform Specialist",
+            "company": "Cedar Analytics",
+            "location": "Austin, TX",
+            "url": "https://jobs.example.test/postings/data-platform-87",
+            "salary_min": 135000,
+        },
+        {
+            "title": "SRE",
+            "company": "Harbor Systems",
+            "location": "Denver",
+            "url": "https://jobs.example.test/postings/sre-15",
+            "salary_min": 140000,
+        },
+    ]
+    items_path = tmp_path / "items.json"
+    items_path.write_text(json.dumps(items), encoding="utf-8")
+    html = FIXTURES_ROOT / "job_board_table" / "page.html"
+    code = main(
+        [
+            "check",
+            "--items",
+            str(items_path),
+            "--html",
+            str(html),
+            "--status",
+            "200",
+            "--min-items",
+            "3",
+            "--json",
+        ]
+    )
+    assert code == 0
+
+
+def test_cli_check_drift_nonzero(tmp_path: Path) -> None:
+    items_path = tmp_path / "items.json"
+    items_path.write_text("[]", encoding="utf-8")
+    html = FIXTURES_ROOT / "ecommerce_card_grid" / "page.html"
+    code = main(
+        [
+            "check",
+            "--items",
+            str(items_path),
+            "--html",
+            str(html),
+            "--status",
+            "200",
+            "--min-items",
+            "1",
+        ]
+    )
+    assert code == 1
+
+
+def test_cli_check_jsonl_and_config(tmp_path: Path) -> None:
+    cfg = tmp_path / ".driftfix.yml"
+    cfg.write_text(
+        """
+version: 1
+scrapers:
+  jobs:
+    min_items: 2
+    max_null_rate: 0.2
+    required_fields: [title, url]
+    field_types:
+      title: string
+      url: url
+""",
+        encoding="utf-8",
+    )
+    items_path = tmp_path / "items.jsonl"
+    rows = [
+        {"title": "A", "url": "https://example.test/a"},
+        {"title": "B", "url": "https://example.test/b"},
+    ]
+    items_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    code = main(
+        [
+            "check",
+            "--items",
+            str(items_path),
+            "--config",
+            str(cfg),
+            "--scraper",
+            "jobs",
+            "--status",
+            "200",
+            "--html",
+            str(FIXTURES_ROOT / "job_board_table" / "page.html"),
+            "--json",
+        ]
+    )
+    assert code == 0
+
+
+def test_cli_snapshot_and_redaction_preview(tmp_path: Path) -> None:
+    src = FIXTURES_ROOT / "pii_contact_page" / "page.html"
+    out = tmp_path / "out.pruned.html"
+    assert main(["snapshot", "--html", str(src), "--out", str(out), "--max-bytes", "8192"]) in {
+        0,
+        2,
+    }
+    assert out.is_file()
+    assert len(out.read_bytes()) <= 8192
+    assert main(["redaction-preview", "--html", str(src), "--chars", "500"]) == 0
+
+
+def test_cli_check_cloudflare_fixture(tmp_path: Path) -> None:
+    items = FIXTURES_ROOT / "cloudflare_challenge_200" / "items.json"
+    html = FIXTURES_ROOT / "cloudflare_challenge_200" / "page.html"
+    headers = tmp_path / "headers.json"
+    headers.write_text(
+        json.dumps({"cf-ray": "8a1b2c3d4e5f-IAD", "server": "cloudflare"}),
+        encoding="utf-8",
+    )
+    code = main(
+        [
+            "check",
+            "--items",
+            str(items),
+            "--html",
+            str(html),
+            "--status",
+            "200",
+            "--headers",
+            str(headers),
+            "--min-items",
+            "1",
+            "--json",
+        ]
+    )
+    assert code == 1

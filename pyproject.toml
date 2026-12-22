@@ -1,0 +1,81 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "driftfix-check"
+version = "0.1.0"
+description = "Detect silent web scraper drift, classify failure causes, and prune/redact HTML locally."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+authors = [
+    { name = "Anastasis Sidiropoulos" },
+]
+keywords = [
+    "scraping",
+    "drift",
+    "schema",
+    "monitoring",
+    "cli",
+    "html",
+    "redaction",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Internet :: WWW/HTTP",
+    "Topic :: Software Development :: Quality Assurance",
+    "Typing :: Typed",
+]
+dependencies = [
+    "beautifulsoup4>=4.12",
+    "lxml>=5.0",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
+pydantic = [
+    "pydantic>=1.10",
+]
+
+[project.scripts]
+driftfix = "driftfix_check.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/AnastSid1/driftfix-check"
+Repository = "https://github.com/AnastSid1/driftfix-check"
+Issues = "https://github.com/AnastSid1/driftfix-check/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/driftfix_check"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src",
+    "/tests",
+    "/README.md",
+    "/LICENSE",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]

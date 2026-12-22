@@ -1,0 +1,18 @@
+{
+  "name": "cloudflare_challenge_200",
+  "description": "Silent HTTP 200 Cloudflare/bot challenge — must be ANTI_BOT_BLOCK, not DOM_DRIFT",
+  "expected_classification": "ANTI_BOT_BLOCK",
+  "status_code": 200,
+  "url": "https://protected.example.test/catalog",
+  "headers": {
+    "content-type": "text/html; charset=utf-8",
+    "cf-ray": "8a1b2c3d4e5f-IAD",
+    "server": "cloudflare"
+  },
+  "min_items": 1,
+  "max_null_rate": 0.3,
+  "required_fields": ["title"],
+  "field_types": {
+    "title": "string"
+  }
+}

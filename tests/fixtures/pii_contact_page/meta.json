@@ -1,0 +1,16 @@
+{
+  "name": "pii_contact_page",
+  "description": "HTML packed with synthetic PII + bloated scripts/SVGs for redaction and pruning",
+  "expected_classification": "HEALTHY",
+  "status_code": 200,
+  "url": "https://contact.example.test/support",
+  "headers": {
+    "content-type": "text/html; charset=utf-8"
+  },
+  "min_items": 0,
+  "max_null_rate": 1.0,
+  "required_fields": [],
+  "field_types": {},
+  "assert_redaction": true,
+  "assert_prune_under_bytes": 8192
+}

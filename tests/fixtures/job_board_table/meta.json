@@ -1,0 +1,20 @@
+{
+  "name": "job_board_table",
+  "description": "Healthy run — all schema and null thresholds pass",
+  "expected_classification": "HEALTHY",
+  "status_code": 200,
+  "url": "https://jobs.example.test/board/engineering",
+  "headers": {
+    "content-type": "text/html; charset=utf-8"
+  },
+  "min_items": 3,
+  "max_null_rate": 0.2,
+  "required_fields": ["title", "company", "location", "url"],
+  "field_types": {
+    "title": "string",
+    "company": "string",
+    "location": "string",
+    "url": "url",
+    "salary_min": "number"
+  }
+}

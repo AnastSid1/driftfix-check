@@ -1,0 +1,18 @@
+{
+  "name": "ecommerce_card_grid",
+  "description": "DOM drift: 0 items after card wrapper markup changed",
+  "expected_classification": "DOM_DRIFT",
+  "status_code": 200,
+  "url": "https://shop.example.test/catalog/widgets",
+  "headers": {
+    "content-type": "text/html; charset=utf-8"
+  },
+  "min_items": 1,
+  "max_null_rate": 0.25,
+  "required_fields": ["title", "price", "sku"],
+  "field_types": {
+    "title": "string",
+    "price": "number",
+    "sku": "string"
+  }
+}

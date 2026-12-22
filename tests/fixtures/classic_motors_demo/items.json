@@ -1,0 +1,26 @@
+[
+  {
+    "title": "1967 Alpine Roadster",
+    "price": null,
+    "url": "https://demo.example.test/inventory/classic-motors/1967-alpine-roadster",
+    "year": 1967
+  },
+  {
+    "title": "1972 Harbor Coupe",
+    "price": null,
+    "url": "https://demo.example.test/inventory/classic-motors/1972-harbor-coupe",
+    "year": 1972
+  },
+  {
+    "title": "1981 Mesa Convertible",
+    "price": null,
+    "url": "https://demo.example.test/inventory/classic-motors/1981-mesa-convertible",
+    "year": 1981
+  },
+  {
+    "title": "1990 Cedar Wagon",
+    "price": 12500,
+    "url": "https://demo.example.test/inventory/classic-motors/1990-cedar-wagon",
+    "year": 1990
+  }
+]

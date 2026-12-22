@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <title>Support Contact — Example Corp</title>
+  <style>
+    body { font-family: sans-serif; background: #fafafa; }
+    .card { margin: 1rem; padding: 1rem; border: 1px solid #ddd; }
+  </style>
+  <script>
+    // Bloated analytics stub (synthetic)
+    window.__ANALYTICS__ = {
+      token: "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkRlbW8gVXNlciIsImlhdCI6MTUxNjIzOTAyMn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+      apiKey: "api_key=SYNTHETICSECRETKEYVALUE001ABCDEF",
+      session: "cookie=sessionid=abc123def456ghi789; Path=/"
+    };
+    for (var i = 0; i < 50; i++) { console.debug("noop-" + i); }
+  </script>
+</head>
+<body>
+  <header>
+    <h1>Contact Support</h1>
+    <p>Reach our synthetic help desk. All data below is fake.</p>
+  </header>
+
+  <section class="card" id="emails">
+    <h2>Email</h2>
+    <ul>
+      <li>support@example.test</li>
+      <li>privacy.officer+tickets@mail.example.test</li>
+      <li>oncall-west@demo-corp.example</li>
+    </ul>
+  </section>
+
+  <section class="card" id="phones">
+    <h2>Phone</h2>
+    <ul>
+      <li>+1 (555) 010-4421</li>
+      <li>555-010-8899</li>
+      <li>+44 20 7946 0958</li>
+    </ul>
+  </section>
+
+  <section class="card" id="tokens">
+    <h2>Debug panel (should never ship)</h2>
+    <pre>
+Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzeW50aGV0aWMifQ.signature_part_here_ok
+Cookie: session=s%3ArawSyntheticSessionValue.signature
+X-API-Key: SYNTHETICSECRETKEYVALUE002GHIJKLMNOP
+api_key=SYNTHETICSECRETKEYVALUE003QRSTUVWXYZ
+<a href="https://api.example.test/v1/me?access_token=tok_synthetic_abc123&amp;user=42">profile</a>
+<a href="/reset?token=reset_synthetic_value&amp;email=user@example.test">reset</a>
+    </pre>
+    <div data-token="raw-csrf-synthetic-value-001" data-auth="secret-auth-header-value">attrs</div>
+  </section>
+
+  <!-- Large SVG noise -->
+  <svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" aria-hidden="true">
+    <defs><linearGradient id="g"><stop offset="0%" stop-color="#ccc"/><stop offset="100%" stop-color="#eee"/></linearGradient></defs>
+    <rect width="800" height="600" fill="url(#g)"/>
+    <text x="10" y="20">decorative chart placeholder</text>
+    <path d="M0,300 C100,100 200,500 300,300 S500,100 600,300 S700,500 800,300" fill="none" stroke="#999"/>
+    <circle cx="100" cy="100" r="40"/><circle cx="200" cy="120" r="40"/><circle cx="300" cy="90" r="40"/>
+    <circle cx="400" cy="140" r="40"/><circle cx="500" cy="110" r="40"/><circle cx="600" cy="130" r="40"/>
+  </svg>
+
+  <noscript>Please enable JavaScript for live chat (synthetic).</noscript>
+
+  <div id="listings" class="results">
+    <article class="result-card" data-id="1"><h3 class="title">Article One</h3><p class="blurb">Repeated card content for pruning tests. Lorem ipsum dolor sit amet.</p></article>
+    <article class="result-card" data-id="2"><h3 class="title">Article Two</h3><p class="blurb">Repeated card content for pruning tests. Lorem ipsum dolor sit amet.</p></article>
+    <article class="result-card" data-id="3"><h3 class="title">Article Three</h3><p class="blurb">Repeated card content for pruning tests. Lorem ipsum dolor sit amet.</p></article>
+    <article class="result-card" data-id="4"><h3 class="title">Article Four</h3><p class="blurb">Repeated card content for pruning tests. Lorem ipsum dolor sit amet.</p></article>
+    <article class="result-card" data-id="5"><h3 class="title">Article Five</h3><p class="blurb">Repeated card content for pruning tests. Lorem ipsum dolor sit amet.</p></article>
+    <article class="result-card" data-id="6"><h3 class="title">Article Six</h3><p class="blurb">Repeated card content for pruning tests. Lorem ipsum dolor sit amet.</p></article>
+    <article class="result-card" data-id="7"><h3 class="title">Article Seven</h3><p class="blurb">Repeated card content for pruning tests. Lorem ipsum dolor sit amet.</p></article>
+    <article class="result-card" data-id="8"><h3 class="title">Article Eight</h3><p class="blurb">Repeated card content for pruning tests. Lorem ipsum dolor sit amet.</p></article>
+    <article class="result-card" data-id="9"><h3 class="title">Article Nine</h3><p class="blurb">Repeated card content for pruning tests. Lorem ipsum dolor sit amet.</p></article>
+    <article class="result-card" data-id="10"><h3 class="title">Article Ten</h3><p class="blurb">Repeated card content for pruning tests. Lorem ipsum dolor sit amet.</p></article>
+  </div>
+
+  <img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" alt="pixel"/>
+
+  <footer>
+    <p>© Example Corp — synthetic fixture only</p>
+  </footer>
+</body>
+</html>

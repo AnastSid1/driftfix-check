@@ -1,0 +1,20 @@
+[
+  {
+    "address": "120 Maple Lane, Example City",
+    "price": null,
+    "beds": "three",
+    "url": "https://homes.example.test/listings/metro-west/120-maple"
+  },
+  {
+    "address": "88 River Court, Example City",
+    "price": null,
+    "beds": "2.5",
+    "url": "https://homes.example.test/listings/metro-west/88-river"
+  },
+  {
+    "address": "5 Oak Plaza #4B, Example City",
+    "price": 425000,
+    "beds": 2,
+    "url": "https://homes.example.test/listings/metro-west/5-oak-4b"
+  }
+]
