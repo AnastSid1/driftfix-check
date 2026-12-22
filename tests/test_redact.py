@@ -70,3 +70,40 @@ def test_redact_empty_string() -> None:
     redacted, report = redact_html("")
     assert redacted == ""
     assert report.total == 0
+
+
+def test_phone_redaction_skips_timestamps_and_numeric_ids() -> None:
+    """Asset versions, shop_id, and path IDs must not become [REDACTED_PHONE]."""
+    html = """
+    <html><body>
+      <img src="/cdn/assets/hero.jpg?v=1712345678" data-shop-id="12345678901"/>
+      <link rel="stylesheet" href="/static/app.css?v=1712345678"/>
+      <a class="product" href="/products/1234567890/detail">Trail Tent</a>
+      <script>window.SHOP_ID = 12345678901; var ts = 1712345678;</script>
+      <p>shop_id: 12345678901</p>
+      <p>Call +1 (555) 234-5678 for support.</p>
+      <a href="tel:+302101234567">Call store</a>
+      <p>Email desk@catalog.example.test</p>
+    </body></html>
+    """
+    redacted, report = redact_html(html)
+
+    assert "?v=1712345678" in redacted
+    assert "12345678901" in redacted
+    assert "/products/1234567890/" in redacted
+    assert "shop_id: 12345678901" in redacted
+    assert report.phones >= 2
+    assert "+1 (555) 234-5678" not in redacted
+    assert "tel:+302101234567" not in redacted
+    assert "[REDACTED_PHONE]" in redacted
+    assert report.emails >= 1
+    assert "desk@catalog.example.test" not in redacted
+    assert "[REDACTED_EMAIL]" in redacted
+
+
+def test_phone_redaction_preserves_query_string_versions() -> None:
+    html = '<html><body><script src="/a.js?v=1712345678"></script></body></html>'
+    redacted, report = redact_html(html)
+    assert report.phones == 0
+    assert "1712345678" in redacted
+    assert "[REDACTED_PHONE]" not in redacted

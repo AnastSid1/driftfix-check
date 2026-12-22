@@ -5,16 +5,28 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
+from bs4 import BeautifulSoup, Comment, NavigableString
+
 from driftfix_check.models import RedactionReport
 
 # Synthetic-safe patterns (deterministic, no ML).
 _EMAIL_RE = re.compile(
     r"\b[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}\b",
 )
-# US / intl-ish phone numbers
+
+# Realistic phone numbers only: require a leading +, parentheses, or separators.
+# Bare digit runs (Unix timestamps, shop_id, numeric path IDs) are intentionally
+# excluded so asset URLs like ``?v=1712345678`` are never masked as phones.
 _PHONE_RE = re.compile(
-    r"(?<!\w)(?:\+?\d{1,3}[\s\-.]?)?(?:\(?\d{2,4}\)?[\s\-.]?)?\d{3}[\s\-.]?\d{4}(?!\w)",
+    r"(?<!\w)(?:"
+    r"\+\d{1,3}(?:[\s\-.]?\(?\d{1,4}\)?[\s\-.]?\d{2,4}){1,3}(?:[\s\-.]?\d{2,4})?"
+    r"|"
+    r"\(\d{2,4}\)[\s\-.]?\d{2,4}[\s\-.]?\d{2,4}(?:[\s\-.]?\d{2,4})?"
+    r"|"
+    r"\d{2,4}[\s\-.]\d{2,4}[\s\-.]\d{2,4}(?:[\s\-.]\d{2,4})?"
+    r")(?!\w)",
 )
+
 # JWT (header.payload.signature) or Bearer tokens
 _JWT_RE = re.compile(
     r"\beyJ[A-Za-z0-9_\-]+=*\.[A-Za-z0-9_\-]+=*\.[A-Za-z0-9_\-+=]*\b",
@@ -72,11 +84,57 @@ def _count_sub(
     return pattern.sub(_repl, text), count
 
 
+def _redact_phones_dom(html: str) -> tuple[str, int]:
+    """Redact phones only in visible text nodes and ``tel:`` href attributes.
+
+    Skips ``src`` / non-``tel:`` ``href`` URLs, ``data-*`` attributes, and
+    ``<script>`` / ``<style>`` bodies so timestamps and numeric IDs stay intact.
+    """
+    soup = BeautifulSoup(html, "lxml")
+    count = 0
+
+    for node in list(soup.find_all(string=True)):
+        if isinstance(node, Comment) or not isinstance(node, NavigableString):
+            continue
+        parent = node.parent
+        if parent is not None and getattr(parent, "name", None) in {"script", "style"}:
+            continue
+        new_text, n = _count_sub(_PHONE_RE, str(node), _PHONE_MASK)
+        if n:
+            count += n
+            node.replace_with(new_text)
+
+    for tag in soup.find_all(True):
+        href = tag.attrs.get("href") if hasattr(tag, "attrs") else None
+        if not isinstance(href, str):
+            continue
+        if not href.lower().startswith("tel:"):
+            continue
+        prefix, _, rest = href.partition(":")
+        new_rest, n = _count_sub(_PHONE_RE, rest, _PHONE_MASK)
+        if n:
+            count += n
+            tag.attrs["href"] = f"{prefix}:{new_rest}"
+        elif rest.strip():
+            # Explicit tel: context — mask even compact international numbers
+            # that the separator-based pattern may miss.
+            digits = re.sub(r"\D", "", rest)
+            if 8 <= len(digits) <= 15:
+                tag.attrs["href"] = f"{prefix}:{_PHONE_MASK}"
+                count += 1
+
+    return str(soup), count
+
+
 def redact_html(html: str) -> tuple[str, RedactionReport]:
     """Strip / mask emails, phones, JWTs, API keys, cookies, and sensitive query params.
 
     Returns ``(redacted_html, RedactionReport)`` with per-category counts.
     Deterministic and local — nothing is sent anywhere.
+
+    Phone redaction is restricted to visible text and ``tel:`` links with
+    realistic formatting — never URL query strings, numeric asset versions,
+    ``data-*`` IDs, or raw Unix timestamps.
     """
     if html is None:
         raise TypeError("html must be a string")
@@ -126,8 +184,8 @@ def redact_html(html: str) -> tuple[str, RedactionReport]:
     text, n = _count_sub(_SENSITIVE_QS_RE, text, _qs_repl)
     report.query_params += n
 
-    # Phones last — after tokens/keys so we don't partially mask them
-    text, n = _count_sub(_PHONE_RE, text, _PHONE_MASK)
+    # Phones last — DOM-scoped so URL/attribute numeric IDs are never touched
+    text, n = _redact_phones_dom(text)
     report.phones += n
 
     return text, report

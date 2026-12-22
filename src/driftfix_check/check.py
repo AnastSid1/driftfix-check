@@ -36,6 +36,20 @@ _BOOL_TYPES = {"bool", "boolean"}
 _URL_TYPES = {"url", "uri"}
 _PATTERN_PREFIX = "pattern:"
 
+# Keys accepted on a dict schema. Unknown keys raise ValueError instead of
+# being silently ignored (e.g. typos like ``{"typo": ...}``).
+_KNOWN_SCHEMA_KEYS = frozenset(
+    {
+        "required_fields",
+        "required",
+        "field_types",
+        "fields",
+        "types",  # clean alias for field_types
+        "min_items",
+        "max_null_rate",
+    }
+)
+
 
 def _item_to_dict(item: Any) -> dict[str, Any]:
     if item is None:
@@ -153,6 +167,12 @@ def _resolve_schema(
         base = scraper_config_to_schema(schema)
     elif isinstance(schema, Mapping):
         base = dict(schema)
+        unknown = sorted(k for k in base if k not in _KNOWN_SCHEMA_KEYS)
+        if unknown:
+            raise ValueError(
+                f"Unknown schema key(s): {unknown}. "
+                f"Valid keys: {sorted(_KNOWN_SCHEMA_KEYS)}"
+            )
     elif isinstance(schema, type) and is_dataclass(schema):
         base = _schema_from_dataclass(schema)
     elif isinstance(schema, type) and (
@@ -171,8 +191,11 @@ def _resolve_schema(
     # Normalize aliases
     if "required" in base and "required_fields" not in base:
         base["required_fields"] = list(base["required"])
-    if "fields" in base and "field_types" not in base:
-        base["field_types"] = dict(base["fields"])
+    if "field_types" not in base:
+        if "fields" in base:
+            base["field_types"] = dict(base["fields"])
+        elif "types" in base:
+            base["field_types"] = dict(base["types"])
     return base, scraper_cfg
 
 
