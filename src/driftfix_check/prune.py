@@ -64,6 +64,29 @@ _CONTACT_FORM_HINT_RE = re.compile(
     re.I,
 )
 
+# Decorative / promotional storefront sections (Shopify OS 2.0, WooCommerce themes).
+_PROMO_SECTION_RE = re.compile(
+    r"(?:^|[\s_-])(?:slideshow|hero|banner|rich-text|multicolumn|announcement|"
+    r"featured-banner|newsletter|testimonial|faq|cookie|modal|drawer|marquee|"
+    r"image-with-text|video-section|collage|countdown)(?:$|[\s_-])",
+    re.I,
+)
+
+# Product listing / card grid signals.
+_LISTING_SIGNAL_RE = re.compile(
+    r"(?:^|[\s_-])(?:product(?:-grid|-card|-item|-list)?|card-wrapper|"
+    r"contains-card|collection(?:-grid)?|listing-item|catalog-item|"
+    r"woocommerce-loop|product-grid-item)(?:$|[\s_-])",
+    re.I,
+)
+
+_GRID_ITEM_RE = re.compile(r"(?:^|[\s_-])grid__item(?:$|[\s_-])", re.I)
+
+_PRICE_CLASS_RE = re.compile(r"(?:^|[\s_-])price(?:$|[\s_-]|\d)", re.I)
+_CURRENCY_TEXT_RE = re.compile(
+    r"[\$£€¥₹]|\b(?:USD|EUR|GBP|CAD|AUD)\b|\d{1,4}[.,]\d{2}",
+)
+
 
 def _is_keep_attr(name: str) -> bool:
     n = name.lower()
@@ -208,6 +231,128 @@ def _strip_chrome(soup: BeautifulSoup) -> None:
             tag.decompose()
 
 
+def _has_listing_signal(blob: str) -> bool:
+    if _LISTING_SIGNAL_RE.search(blob):
+        return True
+    return bool(
+        _GRID_ITEM_RE.search(blob)
+        and re.search(r"product|card-wrapper|product-card", blob, re.I)
+    )
+
+
+def _max_repeating_listing_group(tag: Tag) -> int:
+    """Largest cluster of same-signature siblings that look like product cards."""
+    best = 0
+    for parent in tag.find_all(True):
+        children = [c for c in parent.children if isinstance(c, Tag)]
+        if len(children) < 2:
+            continue
+        groups: dict[tuple, int] = {}
+        for child in children:
+            blob = _attr_blob(child)
+            card_like = _has_listing_signal(blob) or child.find(class_=_PRICE_CLASS_RE)
+            snippet = child.get_text(" ", strip=True)[:200]
+            if not card_like and not _CURRENCY_TEXT_RE.search(snippet):
+                continue
+            sig = _signature(child)
+            groups[sig] = groups.get(sig, 0) + 1
+        if groups:
+            best = max(best, max(groups.values()))
+    return best
+
+
+def _section_listing_strength(tag: Tag) -> int:
+    """Higher scores mean the subtree is more likely a product/listing grid."""
+    strength = 0
+    root_blob = _attr_blob(tag)
+    if _LISTING_SIGNAL_RE.search(root_blob):
+        strength += 6
+    if _PROMO_SECTION_RE.search(root_blob) and not _LISTING_SIGNAL_RE.search(root_blob):
+        strength -= 8
+
+    repeat = _max_repeating_listing_group(tag)
+    if repeat >= 2:
+        strength += repeat * 3
+    if repeat >= 3:
+        strength += 8
+
+    if tag.find(class_=_PRICE_CLASS_RE) or tag.find(attrs={"itemprop": "price"}):
+        strength += 6
+
+    text_sample = tag.get_text(" ", strip=True)[:4000]
+    currency_hits = len(_CURRENCY_TEXT_RE.findall(text_sample))
+    if currency_hits:
+        strength += min(currency_hits, 12) * 2
+
+    for node in tag.find_all(True):
+        blob = _attr_blob(node)
+        if _has_listing_signal(blob):
+            strength += 1
+        if _PROMO_SECTION_RE.search(blob) and not _has_listing_signal(blob):
+            strength -= 1
+
+    return strength
+
+
+def _main_content_sections(main: Tag) -> list[Tag]:
+    return [c for c in main.children if isinstance(c, Tag)]
+
+
+def _prioritize_main_listings(soup: BeautifulSoup) -> None:
+    """Drop promotional sections when a stronger listing grid exists; put listings first in DOM."""
+    main = _find_main(soup)
+    if main is None:
+        return
+    sections = _main_content_sections(main)
+    if len(sections) < 2:
+        return
+
+    scored = [(sec, _section_listing_strength(sec)) for sec in sections]
+    max_strength = max(st for _, st in scored)
+    if max_strength < 4:
+        return
+
+    # Remove decorative sections when a real product grid is present.
+    for sec, strength in scored:
+        sec_blob = _attr_blob(sec)
+        is_promo = bool(_PROMO_SECTION_RE.search(sec_blob))
+        if strength < max_strength and (strength <= 0 or is_promo):
+            sec.decompose()
+
+    sections = [c for c in main.children if isinstance(c, Tag)]
+    if len(sections) < 2:
+        return
+    scored = [(sec, _section_listing_strength(sec)) for sec in sections]
+    sections_sorted = sorted(sections, key=_section_listing_strength, reverse=True)
+    for sec in sections:
+        sec.extract()
+    for sec in sections_sorted:
+        main.append(sec)
+
+
+def _trim_main_sections_for_budget(soup: BeautifulSoup, max_bytes: int) -> None:
+    """Drop lowest-priority ``<main>`` sections until under budget."""
+    while _byte_len(soup) > max_bytes:
+        main = _find_main(soup)
+        if main is None:
+            break
+        sections = [c for c in list(main.children) if isinstance(c, Tag)]
+        if len(sections) <= 1:
+            break
+        scored = [(sec, _section_listing_strength(sec)) for sec in sections]
+        max_strength = max(st for _, st in scored)
+        prefer_drop = sorted(
+            (pair for pair in scored if pair[1] < max_strength),
+            key=lambda pair: pair[1],
+        )
+        if not prefer_drop:
+            prefer_drop = sorted(scored, key=lambda pair: pair[1])
+            if len(prefer_drop) <= 1:
+                break
+        victim, _ = prefer_drop[0]
+        victim.decompose()
+
+
 def _find_main(soup: BeautifulSoup) -> Tag | None:
     main = soup.find("main")
     if isinstance(main, Tag):
@@ -292,6 +437,10 @@ def _aggressive_trim(soup: BeautifulSoup, max_bytes: int) -> str:
     if _byte_len(soup) <= max_bytes:
         return _serialize(soup)
 
+    _trim_main_sections_for_budget(soup, max_bytes)
+    if _byte_len(soup) <= max_bytes:
+        return _serialize(soup)
+
     # 1) Drop remaining comments
     for comment in soup.find_all(string=lambda t: isinstance(t, Comment)):
         comment.extract()
@@ -328,6 +477,10 @@ def _aggressive_trim(soup: BeautifulSoup, max_bytes: int) -> str:
     if _byte_len(soup) <= max_bytes:
         return _serialize(soup)
 
+    _trim_main_sections_for_budget(soup, max_bytes)
+    if _byte_len(soup) <= max_bytes:
+        return _serialize(soup)
+
     # 5) If still over budget inside main, drop deepest non-repeating leaves carefully
     #    but leave sample text on remaining cards.
     if main is not None:
@@ -344,10 +497,11 @@ def _aggressive_trim(soup: BeautifulSoup, max_bytes: int) -> str:
             if len(same) > 1 and tag is same[-1]:
                 tag.decompose()
 
+    _trim_main_sections_for_budget(soup, max_bytes)
     html = _serialize(soup)
     raw = html.encode("utf-8")
     if len(raw) > max_bytes:
-        # Hard byte cut as last resort
+        # Hard byte cut as last resort (listing sections were moved first in DOM).
         cut = raw[: max_bytes - 20]
         html = cut.decode("utf-8", errors="ignore") + "<!-- truncated -->"
     return html
@@ -389,6 +543,8 @@ def prune_dom(
         _collapse_siblings(root)
         for child in list(root.find_all(True, recursive=False)):
             _collapse_siblings(child)
+
+    _prioritize_main_listings(soup)
 
     return _aggressive_trim(soup, max_bytes)
 
