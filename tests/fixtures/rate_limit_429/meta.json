@@ -1,0 +1,18 @@
+{
+  "name": "rate_limit_429",
+  "description": "HTTP 429 with Retry-After header",
+  "expected_classification": "RATE_LIMITED",
+  "status_code": 429,
+  "url": "https://api.example.test/v1/listings",
+  "headers": {
+    "content-type": "application/json",
+    "retry-after": "120",
+    "x-rate-limit-remaining": "0"
+  },
+  "min_items": 1,
+  "max_null_rate": 0.3,
+  "required_fields": ["id"],
+  "field_types": {
+    "id": "string"
+  }
+}

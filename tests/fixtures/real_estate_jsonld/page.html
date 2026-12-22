@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <title>Metro West Listings — Example Homes</title>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "ItemList",
+    "itemListElement": [
+      {
+        "@type": "Residence",
+        "name": "120 Maple Lane",
+        "address": "120 Maple Lane, Example City",
+        "numberOfRooms": "three",
+        "url": "/listings/metro-west/120-maple"
+      },
+      {
+        "@type": "Residence",
+        "name": "88 River Court",
+        "address": "88 River Court, Example City",
+        "numberOfRooms": "2.5",
+        "url": "/listings/metro-west/88-river"
+      },
+      {
+        "@type": "Residence",
+        "name": "5 Oak Plaza #4B",
+        "address": "5 Oak Plaza #4B, Example City",
+        "offers": {"@type": "Offer", "price": 425000, "priceCurrency": "USD"},
+        "numberOfRooms": 2,
+        "url": "/listings/metro-west/5-oak-4b"
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <h1>Metro West</h1>
+  <div class="listing" itemprop="Residence" id="listing-120">
+    <span class="addr" itemprop="address">120 Maple Lane, Example City</span>
+    <span class="beds" itemprop="numberOfRooms">three</span>
+    <!-- price node removed from DOM for first two cards -->
+  </div>
+  <div class="listing" itemprop="Residence" id="listing-88">
+    <span class="addr" itemprop="address">88 River Court, Example City</span>
+    <span class="beds" itemprop="numberOfRooms">2.5</span>
+  </div>
+  <div class="listing" itemprop="Residence" id="listing-5">
+    <span class="addr" itemprop="address">5 Oak Plaza #4B, Example City</span>
+    <span class="beds" itemprop="numberOfRooms">2</span>
+    <span class="price" itemprop="price" data-amount="425000">$425,000</span>
+  </div>
+</body>
+</html>

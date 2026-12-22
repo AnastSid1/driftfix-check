@@ -1,0 +1,16 @@
+{
+  "name": "upstream_503",
+  "description": "HTTP 503 maintenance page — NETWORK_OR_UPSTREAM",
+  "expected_classification": "NETWORK_OR_UPSTREAM",
+  "status_code": 503,
+  "url": "https://catalog.example.test/",
+  "headers": {
+    "content-type": "text/html; charset=utf-8"
+  },
+  "min_items": 1,
+  "max_null_rate": 0.3,
+  "required_fields": ["title"],
+  "field_types": {
+    "title": "string"
+  }
+}

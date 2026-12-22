@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <title>Classic Motors Demo Inventory</title>
+</head>
+<body>
+  <header>
+    <h1 class="site-title">Classic Motors Demo</h1>
+    <nav aria-label="primary">
+      <a href="/inventory">Inventory</a>
+      <a href="/about">About</a>
+    </nav>
+  </header>
+  <main id="inventory">
+    <!-- Site renamed .vehicle-price to .listing-amount — scraper still targets .vehicle-price -->
+    <article class="vehicle-card" data-sku="CM-1001" id="vehicle-1001">
+      <h2 class="vehicle-title">1967 Alpine Roadster</h2>
+      <p class="listing-amount" data-currency="USD">$42,500</p>
+      <a class="vehicle-link" href="/inventory/classic-motors/1967-alpine-roadster">View</a>
+    </article>
+    <article class="vehicle-card" data-sku="CM-1002" id="vehicle-1002">
+      <h2 class="vehicle-title">1972 Harbor Coupe</h2>
+      <p class="listing-amount" data-currency="USD">$18,900</p>
+      <a class="vehicle-link" href="/inventory/classic-motors/1972-harbor-coupe">View</a>
+    </article>
+    <article class="vehicle-card" data-sku="CM-1003" id="vehicle-1003">
+      <h2 class="vehicle-title">1981 Mesa Convertible</h2>
+      <p class="listing-amount" data-currency="USD">$27,250</p>
+      <a class="vehicle-link" href="/inventory/classic-motors/1981-mesa-convertible">View</a>
+    </article>
+    <article class="vehicle-card" data-sku="CM-1004" id="vehicle-1004">
+      <h2 class="vehicle-title">1990 Cedar Wagon</h2>
+      <p class="vehicle-price" data-currency="USD">$12,500</p>
+      <a class="vehicle-link" href="/inventory/classic-motors/1990-cedar-wagon">View</a>
+    </article>
+  </main>
+</body>
+</html>

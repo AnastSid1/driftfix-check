@@ -1,0 +1,19 @@
+{
+  "name": "real_estate_jsonld",
+  "description": "Partial field drift: missing required price and wrong type on beds",
+  "expected_classification": "DOM_DRIFT",
+  "status_code": 200,
+  "url": "https://homes.example.test/listings/metro-west",
+  "headers": {
+    "content-type": "text/html; charset=utf-8"
+  },
+  "min_items": 2,
+  "max_null_rate": 0.15,
+  "required_fields": ["address", "price", "beds", "url"],
+  "field_types": {
+    "address": "string",
+    "price": "number",
+    "beds": "integer",
+    "url": "url"
+  }
+}

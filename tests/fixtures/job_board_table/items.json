@@ -1,0 +1,30 @@
+[
+  {
+    "title": "Backend Engineer",
+    "company": "Northwind Labs",
+    "location": "Remote",
+    "url": "https://jobs.example.test/postings/backend-engineer-42",
+    "salary_min": 120000
+  },
+  {
+    "title": "Data Platform Specialist",
+    "company": "Cedar Analytics",
+    "location": "Austin, TX",
+    "url": "https://jobs.example.test/postings/data-platform-87",
+    "salary_min": 135000
+  },
+  {
+    "title": "Site Reliability Engineer",
+    "company": "Harbor Systems",
+    "location": "Hybrid — Denver",
+    "url": "https://jobs.example.test/postings/sre-15",
+    "salary_min": 140000
+  },
+  {
+    "title": "Frontend Engineer",
+    "company": "Maple Interactive",
+    "location": "Remote",
+    "url": "https://jobs.example.test/postings/frontend-63",
+    "salary_min": 115000
+  }
+]
