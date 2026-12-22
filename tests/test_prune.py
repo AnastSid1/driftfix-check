@@ -143,3 +143,162 @@ def test_large_storefront_keeps_product_cards_and_sample_text() -> None:
         assert "contact-modal" not in low
         assert "<script" not in low
         assert "currency-picker" not in low or "product-card" in pruned
+
+
+def _shopify_dawn_storefront_html(n_cards: int = 24, n_unique_promo_slides: int = 40) -> str:
+    """Large OS 2.0-style page: heavy promo sections before a repeating product grid."""
+    head_pad = "<!-- " + ("X" * 1024) + " -->\n"
+    head_block = head_pad * 380
+
+    promo_slides = []
+    for j in range(n_unique_promo_slides):
+        promo_slides.append(
+            f"""
+            <section class="shopify-section section-{j} slideshow-section"
+                     id="shopify-section-slide-{j}">
+              <motion-reveal class="slideshow banner hero" data-section-type="slideshow">
+                <div class="slideshow__slide banner__content" id="Slide-{j}">
+                  <h2 class="banner__heading">Seasonal highlight {j}</h2>
+                  <p class="banner__text rte">
+                    Limited-time outdoor promo block {j} with extra marketing copy.
+                  </p>
+                  <img class="hero__image" src="/cdn/hero-{j}.jpg" alt="Hero visual {j}"/>
+                  <a class="button banner__button" href="/collections/promo-{j}">Shop promo {j}</a>
+                </div>
+              </motion-reveal>
+            </section>
+            """
+        )
+
+    rich_pad = " Free shipping and easy returns on trail gear worldwide. " * 60
+    rich_text = f"""
+    <section class="shopify-section rich-text-section" id="shopify-section-rich-text">
+      <motion-reveal class="rich-text page-width">
+        <h2 class="rich-text__heading">Why hikers choose us</h2>
+        <p class="rte">{rich_pad}</p>
+      </motion-reveal>
+    </section>
+    """
+
+    multicolumn = (
+        '<section class="shopify-section multicolumn-section" id="shopify-section-multicolumn">'
+        '<div class="multicolumn page-width">'
+        + "".join(
+            f"""
+        <div class="multicolumn-card grid__item" id="multicolumn-{i}">
+          <h3 class="inline-richtext">Feature pillar {i}</h3>
+          <p class="rte">Comfort, durability, and packability for every elevation band {i}.</p>
+        </div>
+        """
+            for i in range(8)
+        )
+        + "</div></section>"
+    )
+
+    cards = []
+    for i in range(1, n_cards + 1):
+        currency = "€" if i % 3 == 0 else ("£" if i % 3 == 1 else "$")
+        cards.append(
+            f"""
+            <motion-card class="grid__item card-wrapper product-card-wrapper" data-product-id="{i}">
+              <div class="card product-card card--standard">
+                <a class="full-unstyled-link" href="/products/trail-pack-{i}">
+                  <h3 class="card__heading">Trail Pack {i}</h3>
+                  <span class="price price--large">{currency}{40 + i}.00</span>
+                </a>
+              </div>
+            </motion-card>
+            """
+        )
+
+    product_grid = f"""
+    <section class="shopify-section featured-collection product-grid-section"
+             id="shopify-section-product-grid" data-section-type="featured-collection">
+      <div class="collection page-width">
+        <h2 class="collection__title title">All trail packs</h2>
+        <motion-list class="product-grid contains-card--product" role="list">
+          {"".join(cards)}
+        </motion-list>
+      </div>
+    </section>
+    """
+
+    return f"""
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+      <meta charset="utf-8"/>
+      <title>Trail Supply — Dawn-style storefront</title>
+      <style>.product-grid{{display:grid}}</style>
+      <script>window.Shopify = {{}}</script>
+      {head_block}
+    </head>
+    <body>
+      <header class="header"><nav class="header__inline-menu">Home</nav></header>
+      <main id="MainContent" class="content-for-layout" role="main">
+        {"".join(promo_slides)}
+        {rich_text}
+        {multicolumn}
+        {product_grid}
+      </main>
+      <footer class="footer">© Trail Supply</footer>
+    </body>
+    </html>
+    """
+
+
+def test_shopify_storefront_preserves_product_grid_over_promo_sections() -> None:
+    html = _shopify_dawn_storefront_html()
+    assert len(html.encode("utf-8")) >= 400_000
+    assert html.count("card-wrapper") >= 20
+
+    for budget in (8 * 1024, 32 * 1024):
+        pruned = prune_dom(html, max_bytes=budget)
+        assert len(pruned.encode("utf-8")) <= budget
+
+        assert "product-grid" in pruned or "product-grid-section" in pruned
+        assert "card-wrapper" in pruned
+        assert pruned.count("product-card") >= 2
+        assert "price" in pruned
+        assert any(symbol in pruned for symbol in ("€", "$", "£"))
+        assert "Trail Pack" in pruned
+
+        low = pruned.lower()
+        assert "slideshow-section" not in low
+        assert "rich-text-section" not in low
+        assert "multicolumn-section" not in low
+        assert "hero__image" not in low
+
+        assert 'class="card product-card' in pruned or "product-card" in pruned
+        assert "href=" in pruned
+        assert "data-product-id" in pruned
+
+
+def test_unique_promo_slideshow_sections_do_not_evict_product_cards() -> None:
+    """Regression: serial order used to truncate away listing grids under byte caps."""
+    cards = []
+    for i in range(1, 25):
+        cards.append(
+            f'<div class="grid__item card-wrapper product-card" data-id="{i}">'
+            f'<span class="price">${i}.99</span><h3>Sku {i}</h3></div>'
+        )
+    promos = []
+    for j in range(80):
+        promos.append(
+            f'<section class="shopify-section slideshow-section uniq-{j}">'
+            f'<div class="slideshow hero banner" id="slide-{j}">'
+            f'<p>Promo slide {j}</p><img class="hero__image" src="/slide/{j}.jpg" alt="{j}"/>'
+            f"</div></section>"
+        )
+    html = (
+        "<html><body><main>"
+        + "".join(promos)
+        + '<section class="product-grid-section"><div class="product-grid">'
+        + "".join(cards)
+        + "</div></section></main></body></html>"
+    )
+    pruned = prune_dom(html, max_bytes=8 * 1024)
+    assert len(pruned.encode("utf-8")) <= 8 * 1024
+    assert pruned.count("product-card") >= 2
+    assert "$" in pruned
+    assert "slideshow-section" not in pruned.lower()
