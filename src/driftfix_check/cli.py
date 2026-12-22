@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -15,9 +16,31 @@ from driftfix_check.config import write_starter_config
 from driftfix_check.prune import prune_dom
 from driftfix_check.redact import redact_html
 
+EXIT_OK = 0
+EXIT_DRIFT = 1
+EXIT_USAGE = 2
+
+
+def _cli_error(message: str, *, hint: str | None = None) -> SystemExit:
+    print(f"error: {message}", file=sys.stderr)
+    if hint:
+        print(f"hint: {hint}", file=sys.stderr)
+    return SystemExit(EXIT_USAGE)
+
+
+def _read_text(path: Path, *, label: str) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise _cli_error(f"{label} not found: {path}") from exc
+    except IsADirectoryError as exc:
+        raise _cli_error(f"{label} is a directory, expected a file: {path}") from exc
+    except OSError as exc:
+        raise _cli_error(f"cannot read {label} {path}: {exc}") from exc
+
 
 def _load_items(path: Path) -> list[Any]:
-    text = path.read_text(encoding="utf-8")
+    text = _read_text(path, label="items file")
     if path.suffix.lower() == ".jsonl":
         items: list[Any] = []
         for line_no, line in enumerate(text.splitlines(), start=1):
@@ -27,28 +50,56 @@ def _load_items(path: Path) -> list[Any]:
             try:
                 items.append(json.loads(line))
             except json.JSONDecodeError as exc:
-                raise SystemExit(f"Invalid JSONL at {path}:{line_no}: {exc}") from exc
+                raise _cli_error(f"invalid JSONL at {path}:{line_no}: {exc}") from exc
         return items
     try:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
-        raise SystemExit(f"Invalid JSON in {path}: {exc}") from exc
+        raise _cli_error(f"invalid JSON in {path}: {exc}") from exc
     if isinstance(data, list):
         return data
     if isinstance(data, dict) and "items" in data and isinstance(data["items"], list):
         return data["items"]
-    raise SystemExit(
-        f"Items file {path} must be a JSON array, JSONL, or an object with an 'items' array"
+    raise _cli_error(
+        f"items file {path} must be a JSON array, JSONL, or an object with an 'items' array",
+        hint="export scraper output as [{...}, ...] or {\"items\": [...]}",
     )
 
 
 def _load_headers(path: Path | None) -> dict[str, str] | None:
     if path is None:
         return None
-    data = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(_read_text(path, label="headers file"))
+    except json.JSONDecodeError as exc:
+        raise _cli_error(f"invalid JSON in headers file {path}: {exc}") from exc
     if not isinstance(data, dict):
-        raise SystemExit("--headers must be a JSON object")
-    return {str(k): str(v) for k, v in data.items()}
+        raise _cli_error("--headers must be a JSON object mapping header names to values")
+    return {str(k): str(v) if v is not None else "" for k, v in data.items()}
+
+
+def _github_actions_summary(result: Any, *, drift: bool) -> None:
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not summary_path:
+        return
+    status = "drift / block" if drift else "ok"
+    lines = [
+        "## driftfix check",
+        "",
+        f"- **status**: {status}",
+        f"- **classification**: `{result.classification.value}`",
+        f"- **item_count**: {result.item_count}",
+        f"- **reason_codes**: {', '.join(result.reason_codes) or '—'}",
+    ]
+    if result.evidence:
+        lines.append("- **evidence**:")
+        for ev in result.evidence[:6]:
+            lines.append(f"  - {ev}")
+    try:
+        with open(summary_path, "a", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+    except OSError:
+        pass
 
 
 def _print_check_summary(result: Any, *, as_json: bool) -> None:
@@ -73,7 +124,8 @@ def _print_check_summary(result: Any, *, as_json: bool) -> None:
     if result.schema_errors:
         print(f"  schema_errors  : {len(result.schema_errors)}")
         for err in result.schema_errors[:5]:
-            print(f"    - [{err.item_index}] {err.field}: {err.message}")
+            field = err.field or "<item>"
+            print(f"    - [{err.item_index}] {field}: {err.message}")
         if len(result.schema_errors) > 5:
             print(f"    … {len(result.schema_errors) - 5} more")
     if result.evidence:
@@ -83,29 +135,35 @@ def _print_check_summary(result: Any, *, as_json: bool) -> None:
 
 
 def cmd_check(args: argparse.Namespace) -> int:
-    items = _load_items(Path(args.items))
-    html = Path(args.html).read_text(encoding="utf-8") if args.html else None
+    items_path = Path(args.items)
+    items = _load_items(items_path)
+    html = _read_text(Path(args.html), label="HTML file") if args.html else None
     headers = _load_headers(Path(args.headers) if args.headers else None)
-    result = check(
-        items,
-        schema=None,
-        html=html,
-        status_code=args.status,
-        url=args.url,
-        headers=headers,
-        min_items=args.min_items,
-        max_null_rate=args.max_null_rate,
-        config=args.config,
-        scraper=args.scraper,
-        raise_on_drift=False,
-    )
+    try:
+        result = check(
+            items,
+            schema=None,
+            html=html,
+            status_code=args.status,
+            url=args.url,
+            headers=headers,
+            min_items=args.min_items,
+            max_null_rate=args.max_null_rate,
+            config=args.config,
+            scraper=args.scraper,
+            raise_on_drift=False,
+        )
+    except (TypeError, ValueError) as exc:
+        raise _cli_error(str(exc)) from exc
     _print_check_summary(result, as_json=args.json)
-    return 0 if result.ok else 1
+    drift = not result.ok
+    _github_actions_summary(result, drift=drift)
+    return EXIT_OK if result.ok else EXIT_DRIFT
 
 
 def cmd_snapshot(args: argparse.Namespace) -> int:
     html_path = Path(args.html)
-    raw = html_path.read_text(encoding="utf-8")
+    raw = _read_text(html_path, label="HTML file")
     original = len(raw.encode("utf-8"))
     redacted, report = redact_html(raw)
     pruned = prune_dom(redacted, max_bytes=args.max_bytes, redact=False)
@@ -123,12 +181,12 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
     print(f"  reduction      : {reduction:.1f}%")
     print(f"  under_budget   : {pruned_bytes <= args.max_bytes} (max {args.max_bytes})")
     print(f"  redactions     : {report.total} {report.to_dict()}")
-    return 0 if pruned_bytes <= args.max_bytes else 2
+    return EXIT_OK if pruned_bytes <= args.max_bytes else EXIT_USAGE
 
 
 def cmd_redaction_preview(args: argparse.Namespace) -> int:
     html_path = Path(args.html)
-    raw = html_path.read_text(encoding="utf-8")
+    raw = _read_text(html_path, label="HTML file")
     redacted, report = redact_html(raw)
     print("driftfix redaction-preview")
     print(f"  input      : {html_path}")
@@ -137,7 +195,7 @@ def cmd_redaction_preview(args: argparse.Namespace) -> int:
     preview = redacted if len(redacted) <= limit else redacted[:limit] + "\n… [truncated]"
     print("  preview:")
     print(preview)
-    return 0
+    return EXIT_OK
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -147,9 +205,9 @@ def cmd_init(args: argparse.Namespace) -> int:
     except FileExistsError as exc:
         print(f"error: {exc}", file=sys.stderr)
         print("hint: pass --force to overwrite", file=sys.stderr)
-        return 1
+        return EXIT_DRIFT
     print(f"Wrote starter config: {written}")
-    return 0
+    return EXIT_OK
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -217,8 +275,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(list(argv) if argv is not None else None)
     try:
         return int(args.func(args))
+    except SystemExit as exc:
+        code = exc.code
+        if code is None:
+            return EXIT_USAGE
+        if isinstance(code, int):
+            return code
+        return EXIT_USAGE
     except BrokenPipeError:  # pragma: no cover
-        return 0
+        return EXIT_OK
 
 
 if __name__ == "__main__":  # pragma: no cover

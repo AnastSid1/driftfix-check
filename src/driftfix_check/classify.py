@@ -80,9 +80,29 @@ _LOGIN_WALL_SUBSTRINGS: tuple[str, ...] = (
     "forbidden",
 )
 
+# Cap HTML scan size so pathological multi‑MB responses stay bounded in CI.
+_HTML_SCAN_MAX_CHARS = 512_000
+
 _SCRIPT_OR_STYLE_RE = re.compile(
     r"<(script|style)\b[^>]*>.*?</\1\s*>",
     re.IGNORECASE | re.DOTALL,
+)
+_HYDRATION_SHELL_RE = re.compile(
+    r'<div\s+[^>]*\bid\s*=\s*["\'](?:root|__next|app)["\'][^>]*>\s*</div>',
+    re.IGNORECASE,
+)
+_TAG_RE = re.compile(r"<[^>]+>")
+
+# Block-like body tokens on HTTP 200 small interstitials (not login walls).
+_SOFT_BLOCK_200_SUBSTRINGS: tuple[str, ...] = (
+    "access denied",
+)
+
+_LOGIN_WALL_200_SUBSTRINGS: tuple[str, ...] = (
+    "login required",
+    "please authenticate",
+    "sign in to continue",
+    "you must be logged in",
 )
 _MODAL_OR_CHROME_RE = re.compile(
     r"<[^>]+\b(?:id|class)\s*=\s*[\"'][^\"']*"
@@ -92,14 +112,40 @@ _MODAL_OR_CHROME_RE = re.compile(
 )
 
 
+def _coerce_html(html: str | bytes | None) -> str | None:
+    if html is None:
+        return None
+    if isinstance(html, bytes):
+        return html.decode("utf-8", errors="replace")
+    return str(html)
+
+
 def _normalize_headers(headers: Mapping[str, Any] | None) -> dict[str, str]:
-    if not headers:
+    if headers is None or not headers:
         return {}
-    return {str(k).lower(): str(v) for k, v in headers.items()}
+    if not isinstance(headers, Mapping):
+        return {}
+    out: dict[str, str] = {}
+    for k, v in headers.items():
+        if k is None:
+            continue
+        if v is None:
+            out[str(k).lower()] = ""
+        else:
+            out[str(k).lower()] = str(v)
+    return out
+
+
+def _scan_html(html: str | None) -> str:
+    """Lowercased HTML slice used for substring scans (bounded)."""
+    text = html or ""
+    if len(text) > _HTML_SCAN_MAX_CHARS:
+        text = text[:_HTML_SCAN_MAX_CHARS]
+    return text.lower()
 
 
 def _html_blob(html: str | None) -> str:
-    return (html or "").lower()
+    return _scan_html(html)
 
 
 def _html_without_scripts_and_chrome(html: str | None) -> str:
@@ -109,9 +155,18 @@ def _html_without_scripts_and_chrome(html: str | None) -> str:
     loaders from looking like full-page anti-bot walls.
     """
     text = html or ""
+    if len(text) > _HTML_SCAN_MAX_CHARS:
+        text = text[:_HTML_SCAN_MAX_CHARS]
     text = _SCRIPT_OR_STYLE_RE.sub(" ", text)
     text = _MODAL_OR_CHROME_RE.sub(" ", text)
     return text.lower()
+
+
+def _visible_text_length(html: str | None) -> int:
+    """Approximate visible text length after stripping scripts/styles/tags."""
+    visible = _html_without_scripts_and_chrome(html)
+    plain = _TAG_RE.sub(" ", visible)
+    return len("".join(plain.split()))
 
 
 def _body_bytes(html: str | None) -> int:
@@ -122,6 +177,23 @@ def _body_bytes(html: str | None) -> int:
 
 def _is_small_interstitial(html: str | None) -> bool:
     return 0 < _body_bytes(html) <= _INTERSTITIAL_MAX_BYTES
+
+
+def _hydration_shell_detected(html: str | None) -> bool:
+    if not html:
+        return False
+    sample = html if len(html) <= _HTML_SCAN_MAX_CHARS else html[:_HTML_SCAN_MAX_CHARS]
+    if not _HYDRATION_SHELL_RE.search(sample):
+        return False
+    return _visible_text_length(html) <= 120
+
+
+def _soft_block_200_hits(visible: str) -> list[str]:
+    return [s for s in _SOFT_BLOCK_200_SUBSTRINGS if s in visible]
+
+
+def _login_wall_200_hits(visible: str) -> list[str]:
+    return [s for s in _LOGIN_WALL_200_SUBSTRINGS if s in visible]
 
 
 def _cf_mitigated_challenge(headers: dict[str, str]) -> bool:
@@ -167,11 +239,12 @@ def _find_anti_bot_evidence(
 
     strong_hits = [s for s in _STRONG_INTERSTITIAL_SUBSTRINGS if s in blob]
     weak_hits = [s for s in _WEAK_CHALLENGE_SUBSTRINGS if s in visible]
+    soft_200_hits = _soft_block_200_hits(visible)
 
     on_block_status = status_code in _BLOCK_STATUSES
     interstitial_200 = (
         (status_code is None or status_code == 200)
-        and bool(strong_hits)
+        and (strong_hits or soft_200_hits)
         and _is_small_interstitial(html)
         and (zero_items or item_count is None)
     )
@@ -181,16 +254,14 @@ def _find_anti_bot_evidence(
             evidence.append(f"anti-bot HTML signature: {needle!r}")
         for needle in weak_hits[:1]:
             evidence.append(f"anti-bot HTML signature: {needle!r}")
-        # cf-ray is supporting evidence only alongside other challenge signals
-        if "cf-ray" in headers and (strong_hits or weak_hits or evidence):
+        if _cf_mitigated_challenge(headers) and "cf-ray" in headers:
             evidence.append(f"anti-bot response header: cf-ray={headers['cf-ray']!r}")
     elif interstitial_200:
-        for needle in strong_hits[:1]:
+        hits = strong_hits or soft_200_hits
+        for needle in hits[:1]:
             evidence.append(f"anti-bot HTML signature: {needle!r}")
-        if "cf-ray" in headers:
-            evidence.append(
-                f"cloudflare challenge headers/body (cf-ray={headers['cf-ray']!r})"
-            )
+        if _cf_mitigated_challenge(headers) and "cf-ray" in headers:
+            evidence.append(f"anti-bot response header: cf-ray={headers['cf-ray']!r}")
     elif _cf_mitigated_challenge(headers) or (
         any(k in headers for k in ("cf-challenge", "x-datadome", "x-px"))
         and (zero_items or item_count is None)
@@ -256,6 +327,7 @@ def classify_failure(
     (classification, reason_codes, evidence)
     """
     hdrs = _normalize_headers(headers)
+    html = _coerce_html(html)
     codes: list[str] = list(reason_codes or [])
     evidence: list[str] = []
 
@@ -322,11 +394,29 @@ def classify_failure(
         evidence.append(f"suspiciously short response body ({len(body)} bytes)")
         return FailureClassification.NETWORK_OR_UPSTREAM, _uniq(codes), _uniq(evidence)
 
+    # HTTP 200 login wall (small page, not a footer nav link on a catalog)
+    login_hits_200 = _login_wall_200_hits(_html_without_scripts_and_chrome(html))
+    if (
+        status_code == 200
+        and item_count == 0
+        and _is_small_interstitial(html)
+        and login_hits_200
+        and not _find_anti_bot_evidence(status_code, html, hdrs, item_count=item_count)
+    ):
+        codes.append("AUTH_OR_FORBIDDEN")
+        evidence.append(f"login/auth wall signature: {login_hits_200[0]!r}")
+        evidence.append("HTTP 200 with zero extracted items and login-wall body")
+        return FailureClassification.AUTH_OR_FORBIDDEN, _uniq(codes), _uniq(evidence)
+
     # 5) Output-boundary failures on an otherwise valid page → DOM drift
     if output_ok is False:
         codes.append("DOM_DRIFT")
         if item_count is not None:
             evidence.append(f"extracted item_count={item_count}")
+        if _hydration_shell_detected(html):
+            evidence.append(
+                "JS hydration shell detected (empty #root/#__next/#app, near-zero visible text)"
+            )
         if status_code is not None:
             evidence.append(f"HTTP status {status_code} with failed output checks")
         else:

@@ -136,6 +136,63 @@ def test_cli_snapshot_and_redaction_preview(tmp_path: Path) -> None:
     assert main(["redaction-preview", "--html", str(src), "--chars", "500"]) == 0
 
 
+def test_cli_check_missing_items_exits_2(tmp_path: Path) -> None:
+    code = main(
+        [
+            "check",
+            "--items",
+            str(tmp_path / "missing.json"),
+            "--status",
+            "200",
+            "--min-items",
+            "1",
+        ]
+    )
+    assert code == 2
+
+
+def test_cli_check_invalid_json_exits_2(tmp_path: Path) -> None:
+    bad = tmp_path / "items.json"
+    bad.write_text("{not json", encoding="utf-8")
+    assert (
+        main(
+            [
+                "check",
+                "--items",
+                str(bad),
+                "--status",
+                "200",
+                "--min-items",
+                "1",
+            ]
+        )
+        == 2
+    )
+
+
+def test_cli_check_invalid_headers_json_exits_2(tmp_path: Path) -> None:
+    items_path = tmp_path / "items.json"
+    items_path.write_text("[]", encoding="utf-8")
+    headers = tmp_path / "headers.json"
+    headers.write_text("[1,2,3]", encoding="utf-8")
+    assert (
+        main(
+            [
+                "check",
+                "--items",
+                str(items_path),
+                "--headers",
+                str(headers),
+                "--status",
+                "200",
+                "--min-items",
+                "1",
+            ]
+        )
+        == 2
+    )
+
+
 def test_cli_check_cloudflare_fixture(tmp_path: Path) -> None:
     items = FIXTURES_ROOT / "cloudflare_challenge_200" / "items.json"
     html = FIXTURES_ROOT / "cloudflare_challenge_200" / "page.html"
