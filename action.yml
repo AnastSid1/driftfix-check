@@ -1,0 +1,129 @@
+name: "DriftFix Check — Scraper Drift Detector"
+description: >-
+  Detect silent 0-item runs, null-field spikes, and schema drift in Python web
+  scrapers inside GitHub Actions.
+branding:
+  icon: activity
+  color: blue
+
+inputs:
+  items-file:
+    description: Path to JSON or JSONL file produced by your scraper run.
+    required: true
+  schema-file:
+    description: >-
+      Optional path to a driftfix config or schema baseline (.driftfix.yml, YAML, or JSON).
+    required: false
+    default: ""
+  min-items:
+    description: Minimum number of items required for a healthy run.
+    required: false
+    default: "1"
+  max-null-rate:
+    description: Maximum allowed null/missing rate per tracked field (0–1).
+    required: false
+    default: "0.3"
+  python-version:
+    description: Python version used to install and run driftfix-check.
+    required: false
+    default: "3.12"
+  package-version:
+    description: >-
+      PyPI version pin (e.g. 0.1.0). Leave empty to install the latest driftfix-check from PyPI.
+    required: false
+    default: ""
+  extra-args:
+    description: >-
+      Extra flags passed to `driftfix check` (e.g. `--html page.html --status 200 --scraper jobs`).
+    required: false
+    default: ""
+
+outputs:
+  status:
+    description: "`ok` when checks pass, `drift_detected` when drift or a block is found."
+  report-path:
+    description: Absolute path to the JSON check result written for this step.
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install driftfix-check
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ -n "${{ inputs.package-version }}" ]; then
+          python -m pip install --disable-pip-version-check "driftfix-check==${{ inputs.package-version }}"
+        else
+          python -m pip install --disable-pip-version-check driftfix-check
+        fi
+
+    - name: Run driftfix check
+      id: driftfix
+      shell: bash
+      env:
+        ITEMS_FILE: ${{ inputs.items-file }}
+        SCHEMA_FILE: ${{ inputs.schema-file }}
+        MIN_ITEMS: ${{ inputs.min-items }}
+        MAX_NULL_RATE: ${{ inputs.max-null-rate }}
+        EXTRA_ARGS: ${{ inputs.extra-args }}
+      run: |
+        set -euo pipefail
+
+        if [ ! -f "$ITEMS_FILE" ]; then
+          echo "::error::items-file not found: $ITEMS_FILE" >&2
+          exit 2
+        fi
+
+        REPORT="${RUNNER_TEMP}/driftfix-report.json"
+        CMD=(driftfix check --items "$ITEMS_FILE" --min-items "$MIN_ITEMS" --max-null-rate "$MAX_NULL_RATE" --json)
+
+        if [ -n "$SCHEMA_FILE" ]; then
+          if [ ! -f "$SCHEMA_FILE" ]; then
+            echo "::error::schema-file not found: $SCHEMA_FILE" >&2
+            exit 2
+          fi
+          CMD+=(--config "$SCHEMA_FILE")
+        fi
+
+        if [ -n "$EXTRA_ARGS" ]; then
+          # shellcheck disable=SC2206
+          EXTRA_ARR=($EXTRA_ARGS)
+          CMD+=("${EXTRA_ARR[@]}")
+        fi
+
+        set +e
+        "${CMD[@]}" | tee "$REPORT"
+        EXIT_CODE=${PIPESTATUS[0]}
+        set -e
+
+        if [ ! -s "$REPORT" ]; then
+          echo "::warning::driftfix produced no JSON report; writing minimal envelope."
+          printf '{"ok":false,"reason_codes":["no_report"]}\n' > "$REPORT"
+        fi
+
+        if [ "$EXIT_CODE" -eq 0 ]; then
+          echo "status=ok" >> "$GITHUB_OUTPUT"
+        else
+          echo "status=drift_detected" >> "$GITHUB_OUTPUT"
+        fi
+        echo "report-path=$REPORT" >> "$GITHUB_OUTPUT"
+
+        {
+          echo "## DriftFix Check"
+          echo ""
+          if [ "$EXIT_CODE" -eq 0 ]; then
+            echo "All scraper output checks **passed**."
+          else
+            echo "**Drift or block detected** — see the JSON report at \`$REPORT\` and the log above."
+          fi
+          echo ""
+          echo "- **items-file**: \`$ITEMS_FILE\`"
+          echo "- **exit code**: $EXIT_CODE"
+        } >> "$GITHUB_STEP_SUMMARY"
+
+        exit "$EXIT_CODE"
