@@ -176,6 +176,35 @@ def cmd_check(args: argparse.Namespace) -> int:
     return EXIT_OK if result.ok else EXIT_DRIFT
 
 
+_REDACTION_CATEGORIES = (
+    "emails",
+    "phones",
+    "tokens",
+    "api_keys",
+    "cookies",
+    "query_params",
+)
+
+
+def _format_redaction_summary(counts: dict[str, Any]) -> str | None:
+    """Human summary of redaction counts, or ``None`` when nothing was redacted."""
+    total = counts.get("total")
+    if total is None:
+        total = sum(int(counts.get(key, 0) or 0) for key in _REDACTION_CATEGORIES)
+    else:
+        total = int(total)
+    if total <= 0:
+        return None
+    parts = [
+        f"{key}: {int(counts[key])}"
+        for key in _REDACTION_CATEGORIES
+        if int(counts.get(key, 0) or 0) > 0
+    ]
+    if parts:
+        return f"{total} ({', '.join(parts)})"
+    return str(total)
+
+
 def cmd_snapshot(args: argparse.Namespace) -> int:
     html_path = Path(args.html)
     raw = _read_html_text(html_path, label="HTML file")
@@ -196,9 +225,9 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
     reduction = 0.0 if original == 0 else (1 - pruned_bytes / original) * 100
     print(f"  reduction      : {reduction:.1f}%")
     print(f"  under_budget   : {pruned_bytes <= args.max_bytes} (max {args.max_bytes})")
-    redact_counts = report_dict or {}
-    redact_total = redact_counts.get("total", sum(redact_counts.values()))
-    print(f"  redactions     : {redact_total} {redact_counts}")
+    summary = _format_redaction_summary(report_dict or {})
+    if summary is not None:
+        print(f"  redactions     : {summary}")
     return EXIT_OK if pruned_bytes <= args.max_bytes else EXIT_USAGE
 
 

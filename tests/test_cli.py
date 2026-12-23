@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from driftfix_check.cli import main
+from driftfix_check.cli import _format_redaction_summary, main
 from helpers import FIXTURES_ROOT
 
 
@@ -161,6 +161,73 @@ def test_cli_snapshot_and_redaction_preview(tmp_path: Path) -> None:
     assert out.is_file()
     assert len(out.read_bytes()) <= 8192
     assert main(["redaction-preview", "--html", str(src), "--chars", "500"]) == 0
+
+
+def test_format_redaction_summary_zero_is_none() -> None:
+    assert _format_redaction_summary({}) is None
+    assert (
+        _format_redaction_summary(
+            {
+                "emails": 0,
+                "phones": 0,
+                "tokens": 0,
+                "api_keys": 0,
+                "cookies": 0,
+                "query_params": 0,
+                "total": 0,
+            }
+        )
+        is None
+    )
+
+
+def test_format_redaction_summary_nonzero_omits_zero_categories() -> None:
+    summary = _format_redaction_summary(
+        {
+            "emails": 3,
+            "phones": 0,
+            "tokens": 1,
+            "api_keys": 0,
+            "cookies": 2,
+            "query_params": 0,
+            "total": 6,
+        }
+    )
+    assert summary == "6 (emails: 3, tokens: 1, cookies: 2)"
+    assert "{" not in summary
+
+
+def test_cli_snapshot_hides_zero_redactions(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    src = tmp_path / "clean.html"
+    src.write_text(
+        "<html><body><main><h1>Catalog</h1><p>No secrets here.</p></main></body></html>",
+        encoding="utf-8",
+    )
+    out = tmp_path / "clean.pruned.html"
+    code = main(["snapshot", "--html", str(src), "--out", str(out), "--max-bytes", "8192"])
+    assert code == 0
+    captured = capsys.readouterr().out
+    assert "redactions" not in captured
+    assert "{" not in captured
+
+
+def test_cli_snapshot_prints_nonzero_redactions(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    src = FIXTURES_ROOT / "pii_contact_page" / "page.html"
+    out = tmp_path / "pii.pruned.html"
+    code = main(["snapshot", "--html", str(src), "--out", str(out), "--max-bytes", "8192"])
+    assert code in {0, 2}
+    captured = capsys.readouterr().out
+    assert "redactions" in captured
+    assert "{" not in captured
+    # Only non-zero categories appear after the total.
+    redaction_line = next(line for line in captured.splitlines() if "redactions" in line)
+    assert "emails:" in redaction_line
+    assert "phones: 0" not in redaction_line
+    assert "api_keys: 0" not in redaction_line
 
 
 def test_cli_check_missing_items_exits_2(tmp_path: Path) -> None:
