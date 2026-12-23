@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 from driftfix_check import prune_dom, prune_dom_with_stats, redact_html
@@ -272,6 +273,38 @@ def test_shopify_storefront_preserves_product_grid_over_promo_sections() -> None
         assert 'class="card product-card' in pruned or "product-card" in pruned
         assert "href=" in pruned
         assert "data-product-id" in pruned
+
+
+def _pathological_large_html(*, pad_kb: int = 2000, n_decor: int = 8000) -> str:
+    """>2 MB page: heavy head chrome + many unique nodes + product cards."""
+    nodes = "".join(
+        f'<div class="wrapper"><span class="decor uniq-{i}">{"x" * 200}</span></div>'
+        for i in range(n_decor)
+    )
+    cards = "".join(
+        f'<div class="grid__item card-wrapper product-card" data-id="{i}">'
+        f'<span class="price">${i}.99</span><h3>Sku {i}</h3></div>'
+        for i in range(30)
+    )
+    pad = "<!-- " + "P" * 1024 + " -->\n" * pad_kb
+    return (
+        f"<html><head><script>{'y' * 50_000}</script>{pad}"
+        f"<style>{'z' * 50_000}</style></head>"
+        f"<body><main>{nodes}{cards}</main></body></html>"
+    )
+
+
+def test_large_dom_prunes_quickly_under_byte_cap() -> None:
+    html = _pathological_large_html()
+    assert len(html.encode("utf-8")) > 2_000_000
+    started = time.perf_counter()
+    pruned = prune_dom(html, max_bytes=8 * 1024)
+    elapsed = time.perf_counter() - started
+    assert elapsed < 1.0, f"prune took {elapsed:.2f}s"
+    assert len(pruned.encode("utf-8")) <= 8 * 1024
+    assert "card-wrapper" in pruned
+    assert "product-card" in pruned
+    assert "$" in pruned
 
 
 def test_unique_promo_slideshow_sections_do_not_evict_product_cards() -> None:

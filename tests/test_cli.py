@@ -124,6 +124,33 @@ scrapers:
     assert code == 0
 
 
+def test_cli_reads_non_utf8_html_without_crash(tmp_path: Path) -> None:
+    """Latin-1 / Windows-1252 bytes must not raise UnicodeDecodeError on --html."""
+    items_path = tmp_path / "items.json"
+    items_path.write_text("[]", encoding="utf-8")
+    html_path = tmp_path / "latin1.html"
+    # é in Latin-1 (0xE9) is invalid standalone UTF-8
+    html_path.write_bytes(
+        b"<html><body><main><p>Caf\xe9 r\xe9sum\xe9</p></main></body></html>"
+    )
+    code = main(
+        [
+            "check",
+            "--items",
+            str(items_path),
+            "--html",
+            str(html_path),
+            "--status",
+            "200",
+            "--min-items",
+            "1",
+        ]
+    )
+    assert code == 1  # empty items drift, not a decode crash
+    code_preview = main(["redaction-preview", "--html", str(html_path), "--chars", "200"])
+    assert code_preview == 0
+
+
 def test_cli_snapshot_and_redaction_preview(tmp_path: Path) -> None:
     src = FIXTURES_ROOT / "pii_contact_page" / "page.html"
     out = tmp_path / "out.pruned.html"

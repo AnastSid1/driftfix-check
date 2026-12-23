@@ -13,7 +13,7 @@ from typing import Any
 from driftfix_check import __version__
 from driftfix_check.check import check
 from driftfix_check.config import write_starter_config
-from driftfix_check.prune import prune_dom
+from driftfix_check.prune import prune_dom_with_stats
 from driftfix_check.redact import redact_html
 
 EXIT_OK = 0
@@ -29,8 +29,23 @@ def _cli_error(message: str, *, hint: str | None = None) -> SystemExit:
 
 
 def _read_text(path: Path, *, label: str) -> str:
+    """Read a config/JSON path as strict UTF-8 (invalid bytes fail)."""
     try:
         return path.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise _cli_error(f"{label} not found: {path}") from exc
+    except IsADirectoryError as exc:
+        raise _cli_error(f"{label} is a directory, expected a file: {path}") from exc
+    except UnicodeDecodeError as exc:
+        raise _cli_error(f"{label} is not valid UTF-8: {path}") from exc
+    except OSError as exc:
+        raise _cli_error(f"cannot read {label} {path}: {exc}") from exc
+
+
+def _read_html_text(path: Path, *, label: str) -> str:
+    """Read scraper HTML; tolerate Latin-1 / Windows-1252 bytes like :func:`check._coerce_html`."""
+    try:
+        return path.read_bytes().decode("utf-8", errors="replace")
     except FileNotFoundError as exc:
         raise _cli_error(f"{label} not found: {path}") from exc
     except IsADirectoryError as exc:
@@ -137,7 +152,7 @@ def _print_check_summary(result: Any, *, as_json: bool) -> None:
 def cmd_check(args: argparse.Namespace) -> int:
     items_path = Path(args.items)
     items = _load_items(items_path)
-    html = _read_text(Path(args.html), label="HTML file") if args.html else None
+    html = _read_html_text(Path(args.html), label="HTML file") if args.html else None
     headers = _load_headers(Path(args.headers) if args.headers else None)
     try:
         result = check(
@@ -163,10 +178,11 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 def cmd_snapshot(args: argparse.Namespace) -> int:
     html_path = Path(args.html)
-    raw = _read_text(html_path, label="HTML file")
+    raw = _read_html_text(html_path, label="HTML file")
     original = len(raw.encode("utf-8"))
-    redacted, report = redact_html(raw)
-    pruned = prune_dom(redacted, max_bytes=args.max_bytes, redact=False)
+    stats = prune_dom_with_stats(raw, max_bytes=args.max_bytes, redact=True)
+    pruned = stats["html"]
+    report_dict = stats.get("redaction")
     pruned_bytes = len(pruned.encode("utf-8"))
 
     out_path = Path(args.out) if args.out else html_path.with_suffix(".pruned.html")
@@ -180,13 +196,15 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
     reduction = 0.0 if original == 0 else (1 - pruned_bytes / original) * 100
     print(f"  reduction      : {reduction:.1f}%")
     print(f"  under_budget   : {pruned_bytes <= args.max_bytes} (max {args.max_bytes})")
-    print(f"  redactions     : {report.total} {report.to_dict()}")
+    redact_counts = report_dict or {}
+    redact_total = redact_counts.get("total", sum(redact_counts.values()))
+    print(f"  redactions     : {redact_total} {redact_counts}")
     return EXIT_OK if pruned_bytes <= args.max_bytes else EXIT_USAGE
 
 
 def cmd_redaction_preview(args: argparse.Namespace) -> int:
     html_path = Path(args.html)
-    raw = _read_text(html_path, label="HTML file")
+    raw = _read_html_text(html_path, label="HTML file")
     redacted, report = redact_html(raw)
     print("driftfix redaction-preview")
     print(f"  input      : {html_path}")
