@@ -307,6 +307,138 @@ def test_large_dom_prunes_quickly_under_byte_cap() -> None:
     assert "$" in pruned
 
 
+def _shopify_dawn_collection_with_multicolumn_nav(
+    *,
+    n_cards: int = 12,
+    body_pad_kb: int = 520,
+    n_multicolumn_links: int = 24,
+    n_slideshow_sections: int = 35,
+) -> str:
+    """~200–800 KB Dawn-style collection: multicolumn nav links above ``ul#product-grid``."""
+    head_block = "<!-- " + ("X" * 1024) + " -->\n" * 80
+    body_pad = (
+        '<section class="shopify-section rich-text-section">'
+        '<p class="rte">' + (" Storewide editorial padding text. " * 400) + "</p>"
+        "</section>"
+    ) * max(1, body_pad_kb // 8)
+
+    slideshows = []
+    for j in range(n_slideshow_sections):
+        slideshows.append(
+            f"""
+            <section class="shopify-section slideshow-section" id="shopify-section-hero-{j}">
+              <motion-reveal class="slideshow banner hero">
+                <div class="slideshow__slide banner__content" id="Slide-{j}">
+                  <h2 class="banner__heading">Hero headline {j}</h2>
+                  <p class="banner__text rte">
+                    {"Promotional marketing filler sentence. " * 12}
+                  </p>
+                  <a class="button banner__button" href="/collections/sale-{j}">Shop sale {j}</a>
+                </div>
+              </motion-reveal>
+            </section>
+            """
+        )
+
+    multicolumn_items = []
+    for i in range(n_multicolumn_links):
+        multicolumn_items.append(
+            f"""
+            <li class="multicolumn-list__item grid__item" id="multicolumn-item-{i}">
+              <a class="multicolumn-card__link" href="/collections/category-{i}">
+                Browse category {i}
+              </a>
+              <p class="rte multicolumn-card__info">
+                Curated picks and seasonal edits for segment {i}.
+              </p>
+            </li>
+            """
+        )
+    multicolumn = f"""
+    <section class="shopify-section multicolumn-section" id="shopify-section-multicolumn">
+      <div class="multicolumn color-background-1 page-width">
+        <ul class="multicolumn-list grid grid--2-col" role="list">
+          {"".join(multicolumn_items)}
+        </ul>
+      </div>
+    </section>
+    """
+
+    cards = []
+    for i in range(1, n_cards + 1):
+        cards.append(
+            f"""
+            <li class="grid__item card-wrapper product-card-wrapper" id="product-card-{i}">
+              <motion-card class="card product-card card--standard">
+                <a class="full-unstyled-link" href="/products/trail-sku-{i}">
+                  <h3 class="card__heading">Trail SKU {i}</h3>
+                  <span class="price price--large price-item--regular">${30 + i}.99</span>
+                </a>
+              </motion-card>
+            </li>
+            """
+        )
+    product_grid = f"""
+    <section class="shopify-section featured-collection product-grid-section"
+             id="shopify-section-product-grid">
+      <div class="collection page-width">
+        <h2 class="collection__title">All products</h2>
+        <ul id="product-grid" class="product-grid contains-card--product" role="list">
+          {"".join(cards)}
+        </ul>
+      </div>
+    </section>
+    """
+
+    return f"""
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+      <meta charset="utf-8"/>
+      <title>Collection — Dawn multicolumn + product grid</title>
+      <style>.product-grid{{display:grid}}</style>
+      <script>window.Shopify = {{}}</script>
+      {head_block}
+    </head>
+    <body>
+      <header class="header"><nav class="header__inline-menu">Home · Catalog</nav></header>
+      <main id="MainContent" class="content-for-layout" role="main">
+        {body_pad}
+        {"".join(slideshows)}
+        {multicolumn}
+        {product_grid}
+      </main>
+      <footer class="footer">© Store</footer>
+    </body>
+    </html>
+    """
+
+
+def test_shopify_multicolumn_nav_preserves_product_grid_under_8k() -> None:
+    """Regression: byte-cap pruning must keep product cards, not multicolumn nav links."""
+    html = _shopify_dawn_collection_with_multicolumn_nav()
+    original_bytes = len(html.encode("utf-8"))
+    assert original_bytes >= 200_000
+    assert html.count("product-card-wrapper") == 12
+
+    stats = prune_dom_with_stats(html, max_bytes=8192)
+    pruned = stats["html"]
+    assert stats["under_budget"] is True
+    assert stats["pruned_bytes"] <= 8192
+
+    assert pruned.count("product-card-wrapper") >= 2
+    assert "/products/trail-sku-" in pruned
+    assert "price" in pruned
+    assert "$" in pruned
+    assert "Trail SKU" in pruned
+
+    low = pruned.lower()
+    assert "slideshow-section" not in low
+    assert "multicolumn-list__item" not in low
+    assert "multicolumn-section" not in low
+    assert 'id="product-grid"' in pruned or "id='product-grid'" in pruned
+
+
 def test_unique_promo_slideshow_sections_do_not_evict_product_cards() -> None:
     """Regression: serial order used to truncate away listing grids under byte caps."""
     cards = []

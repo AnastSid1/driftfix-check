@@ -266,6 +266,9 @@ def _section_listing_strength(tag: Tag) -> int:
     """Higher scores mean the subtree is more likely a product/listing grid."""
     strength = 0
     root_blob = _attr_blob(tag)
+    tag_id = (tag.get("id") or "").lower()
+    if tag_id == "product-grid":
+        strength += 14
     if _LISTING_SIGNAL_RE.search(root_blob):
         strength += 6
     if _PROMO_SECTION_RE.search(root_blob) and not _LISTING_SIGNAL_RE.search(root_blob):
@@ -293,6 +296,93 @@ def _section_listing_strength(tag: Tag) -> int:
             strength -= 1
 
     return strength
+
+
+def _best_listing_section(soup: BeautifulSoup) -> Tag | None:
+    """Return the strongest product/listing subtree, if any."""
+    best: Tag | None = None
+    best_score = 0
+
+    main = _find_main(soup)
+    roots: list[Tag] = []
+    if main is not None:
+        roots.extend(_main_content_sections(main))
+        roots.append(main)
+    body = soup.body
+    if isinstance(body, Tag):
+        roots.append(body)
+
+    seen: set[int] = set()
+    for root in roots:
+        if id(root) in seen:
+            continue
+        seen.add(id(root))
+        score = _section_listing_strength(root)
+        if score > best_score:
+            best_score = score
+            best = root
+
+    search_from = main if main is not None else body
+    if isinstance(search_from, Tag):
+        for tag in search_from.find_all(True):
+            blob = _attr_blob(tag)
+            if tag.get("id") == "product-grid":
+                score = _section_listing_strength(tag) + 6
+            elif _has_listing_signal(blob) and tag.name in {
+                "ul",
+                "ol",
+                "section",
+                "div",
+                "motion-list",
+            }:
+                score = _section_listing_strength(tag)
+            else:
+                continue
+            if score > best_score:
+                best_score = score
+                best = tag
+
+    if best_score < 4:
+        return None
+    return best
+
+
+def _listing_fallback_snapshot(soup: BeautifulSoup, max_bytes: int) -> str | None:
+    """Build a minimal HTML snapshot from the best listing grid when the full doc cannot fit."""
+    source = _best_listing_section(soup)
+    if source is None:
+        return None
+
+    fragment = BeautifulSoup(str(source), "lxml")
+    node = fragment.find(source.name)
+    if not isinstance(node, Tag):
+        return None
+
+    mini = BeautifulSoup("<html><body></body></html>", "lxml")
+    mini_body = mini.body
+    if mini_body is None:
+        return None
+    mini_body.append(node)
+
+    _walk_prune(mini)
+    for tag in list(mini_body.find_all(True)):
+        _collapse_siblings(tag)
+
+    for sample in (3, 2, 1):
+        if _byte_len(mini) <= max_bytes:
+            break
+        for tag in list(mini_body.find_all(True)):
+            _collapse_siblings(tag, max_sample=sample)
+
+    for limit in (40, 24, 12, 8):
+        if _byte_len(mini) <= max_bytes:
+            break
+        _shorten_texts(mini, limit)
+
+    html = _serialize(mini)
+    if len(html.encode("utf-8")) <= max_bytes and _max_repeating_listing_group(mini_body) >= 1:
+        return html
+    return None
 
 
 def _main_content_sections(main: Tag) -> list[Tag]:
@@ -443,13 +533,14 @@ def _shorten_texts(soup: BeautifulSoup, max_len: int) -> None:
 
 def _structure_prune_pass(soup: BeautifulSoup) -> None:
     _promote_main(soup)
+    # Drop promo / nav sections and move listing grids first before size-driven pruning.
+    _prioritize_main_listings(soup)
     _walk_prune(soup)
     root: Tag | BeautifulSoup = soup.body if soup.body else soup
     if isinstance(root, Tag):
         _collapse_siblings(root)
         for child in list(root.find_all(True, recursive=False)):
             _collapse_siblings(child)
-    _prioritize_main_listings(soup)
 
 
 def _aggressive_trim(soup: BeautifulSoup, max_bytes: int) -> str:
@@ -527,6 +618,9 @@ def _aggressive_trim(soup: BeautifulSoup, max_bytes: int) -> str:
     html = _serialize(soup)
     raw = html.encode("utf-8")
     if len(raw) > max_bytes:
+        fallback = _listing_fallback_snapshot(soup, max_bytes)
+        if fallback is not None:
+            return fallback
         # Hard byte cut as last resort (listing sections were moved first in DOM).
         cut = raw[: max_bytes - 20]
         html = cut.decode("utf-8", errors="ignore") + "<!-- truncated -->"
