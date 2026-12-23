@@ -1,9 +1,12 @@
 # driftfix-check
 
-Open-source Python SDK & CLI to detect **silent web scraper drift**, classify failure causes deterministically, and prune/redact HTML **locally** before anything leaves a developer's machine.
-
+[![PyPI](https://img.shields.io/pypi/v/driftfix-check)](https://pypi.org/project/driftfix-check/)
+[![Python](https://img.shields.io/pypi/pyversions/driftfix-check)](https://pypi.org/project/driftfix-check/)
+[![Release](https://img.shields.io/github/v/release/AnastSid1/driftfix-check)](https://github.com/AnastSid1/driftfix-check/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![CI](https://github.com/AnastSid1/driftfix-check/actions/workflows/ci.yml/badge.svg)](https://github.com/AnastSid1/driftfix-check/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+Open-source Python SDK & CLI to detect **silent web scraper drift**, classify failure causes deterministically, and prune/redact HTML **locally** before anything leaves a developer's machine.
 
 ## Why
 
