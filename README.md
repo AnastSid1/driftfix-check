@@ -19,12 +19,32 @@ Scrapers fail quietly: HTTP 200 pages that still return 0 items, null price spik
 ## Install
 
 ```bash
-pip install -e ".[dev]"   # from a clone
-# or, once published:
-# pip install driftfix-check
+pip install driftfix-check
+```
+
+Published on PyPI as **[driftfix-check](https://pypi.org/project/driftfix-check/)** (v0.1.0). For contributors:
+
+```bash
+git clone https://github.com/AnastSid1/driftfix-check.git
+cd driftfix-check
+pip install -e ".[dev]"
 ```
 
 Requires **Python 3.10+**. Runtime deps are intentionally small: `beautifulsoup4`, `lxml`, `pyyaml`. Pydantic is **optional** (duck-typed soft import).
+
+## GitHub Actions (5-line CI setup)
+
+Add a step after your scraper writes `items.json` (and optional HTML for classification):
+
+```yaml
+- uses: AnastSid1/driftfix-check@v0.1.0
+  with:
+    items-file: output/items.json
+    schema-file: .driftfix.yml
+    extra-args: --html output/page.html --status 200
+```
+
+When drift is detected the step fails (non-zero exit) and writes a step summary plus JSON report outputs (`status`, `report-path`). Pair with **[DriftFix repair](https://driftfix.apps.grok.bot)** to open verified selector-repair pull requests automatically.
 
 ## 1-line SDK quickstart
 
