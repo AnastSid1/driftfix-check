@@ -446,6 +446,21 @@ def _trim_main_sections_for_budget(
             prefer_drop = sorted(scored, key=lambda pair: pair[1])
             if len(prefer_drop) <= 1:
                 break
+            min_weak = prefer_drop[0][1]
+            tied = [sec for sec, st in prefer_drop if st == min_weak]
+            if len(tied) > 1:
+                for sec in tied:
+                    sec.decompose()
+                nbytes = _byte_len(soup)
+                continue
+        else:
+            min_weak = prefer_drop[0][1]
+            tied = [sec for sec, st in scored if st < max_strength and st == min_weak]
+            if len(tied) > 1:
+                for sec in tied:
+                    sec.decompose()
+                nbytes = _byte_len(soup)
+                continue
         victim, _ = prefer_drop[0]
         victim.decompose()
         nbytes = _byte_len(soup)
