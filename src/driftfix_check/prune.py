@@ -7,6 +7,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup, Comment, NavigableString, Tag
 
+from driftfix_check.models import RedactionReport
 from driftfix_check.redact import redact_html
 
 # Tags removed entirely (no selector value for repair).
@@ -420,9 +421,15 @@ def _prioritize_main_listings(soup: BeautifulSoup) -> None:
         main.append(sec)
 
 
-def _trim_main_sections_for_budget(soup: BeautifulSoup, max_bytes: int) -> None:
-    """Drop lowest-priority ``<main>`` sections until under budget."""
-    while _byte_len(soup) > max_bytes:
+def _trim_main_sections_for_budget(
+    soup: BeautifulSoup, max_bytes: int, *, current_bytes: int | None = None
+) -> int:
+    """Drop lowest-priority ``<main>`` sections until under budget.
+
+    Returns the serialized byte length after trimming (recomputed only on mutation).
+    """
+    nbytes = current_bytes if current_bytes is not None else _byte_len(soup)
+    while nbytes > max_bytes:
         main = _find_main(soup)
         if main is None:
             break
@@ -439,8 +446,25 @@ def _trim_main_sections_for_budget(soup: BeautifulSoup, max_bytes: int) -> None:
             prefer_drop = sorted(scored, key=lambda pair: pair[1])
             if len(prefer_drop) <= 1:
                 break
+            min_weak = prefer_drop[0][1]
+            tied = [sec for sec, st in prefer_drop if st == min_weak]
+            if len(tied) > 1:
+                for sec in tied:
+                    sec.decompose()
+                nbytes = _byte_len(soup)
+                continue
+        else:
+            min_weak = prefer_drop[0][1]
+            tied = [sec for sec, st in scored if st < max_strength and st == min_weak]
+            if len(tied) > 1:
+                for sec in tied:
+                    sec.decompose()
+                nbytes = _byte_len(soup)
+                continue
         victim, _ = prefer_drop[0]
         victim.decompose()
+        nbytes = _byte_len(soup)
+    return nbytes
 
 
 def _find_main(soup: BeautifulSoup) -> Tag | None:
@@ -522,36 +546,52 @@ def _shorten_texts(soup: BeautifulSoup, max_len: int) -> None:
             node.replace_with(text[: max_len - 1] + "…")
 
 
+def _structure_prune_pass(soup: BeautifulSoup) -> None:
+    _promote_main(soup)
+    # Drop promo / nav sections and move listing grids first before size-driven pruning.
+    _prioritize_main_listings(soup)
+    _walk_prune(soup)
+    root: Tag | BeautifulSoup = soup.body if soup.body else soup
+    if isinstance(root, Tag):
+        _collapse_siblings(root)
+        for child in list(root.find_all(True, recursive=False)):
+            _collapse_siblings(child)
+
+
 def _aggressive_trim(soup: BeautifulSoup, max_bytes: int) -> str:
     """Shrink under budget while preserving representative content cards + sample text."""
-    if _byte_len(soup) <= max_bytes:
+    nbytes = _byte_len(soup)
+    if nbytes <= max_bytes:
         return _serialize(soup)
 
-    _trim_main_sections_for_budget(soup, max_bytes)
-    if _byte_len(soup) <= max_bytes:
+    nbytes = _trim_main_sections_for_budget(soup, max_bytes, current_bytes=nbytes)
+    if nbytes <= max_bytes:
         return _serialize(soup)
 
     # 1) Drop remaining comments
     for comment in soup.find_all(string=lambda t: isinstance(t, Comment)):
         comment.extract()
-    if _byte_len(soup) <= max_bytes:
+    nbytes = _byte_len(soup)
+    if nbytes <= max_bytes:
         return _serialize(soup)
 
     # 2) Reduce sibling samples gradually (3 → 2 → 1) but keep at least one card
     for sample in (2, 1):
-        if _byte_len(soup) <= max_bytes:
+        if nbytes <= max_bytes:
             break
         for tag in list(soup.find_all(True)):
             _collapse_siblings(tag, max_sample=sample)
-        if _byte_len(soup) <= max_bytes:
+        nbytes = _byte_len(soup)
+        if nbytes <= max_bytes:
             return _serialize(soup)
 
     # 3) Shorten leaf text further, but keep a small sample (never strip all text)
     for limit in (40, 24, 12):
-        if _byte_len(soup) <= max_bytes:
+        if nbytes <= max_bytes:
             break
         _shorten_texts(soup, limit)
-    if _byte_len(soup) <= max_bytes:
+        nbytes = _byte_len(soup)
+    if nbytes <= max_bytes:
         return _serialize(soup)
 
     # 4) Drop non-main body children first (preserve main / role=main)
@@ -561,14 +601,15 @@ def _aggressive_trim(soup: BeautifulSoup, max_bytes: int) -> str:
         kids = [c for c in list(body.children) if isinstance(c, Tag)]
         # Drop from the edges, skipping main
         removable = [k for k in kids if k is not main]
-        while removable and _byte_len(soup) > max_bytes:
+        while removable and nbytes > max_bytes:
             removable.pop().decompose()
+            nbytes = _byte_len(soup)
 
-    if _byte_len(soup) <= max_bytes:
+    if nbytes <= max_bytes:
         return _serialize(soup)
 
-    _trim_main_sections_for_budget(soup, max_bytes)
-    if _byte_len(soup) <= max_bytes:
+    nbytes = _trim_main_sections_for_budget(soup, max_bytes, current_bytes=nbytes)
+    if nbytes <= max_bytes:
         return _serialize(soup)
 
     # 5) If still over budget inside main, drop deepest non-repeating leaves carefully
@@ -576,7 +617,7 @@ def _aggressive_trim(soup: BeautifulSoup, max_bytes: int) -> str:
     if main is not None:
         # Remove non-card decorative nodes deeper in the tree
         for tag in reversed(list(main.find_all(True))):
-            if _byte_len(soup) <= max_bytes:
+            if nbytes <= max_bytes:
                 break
             # Don't destroy the last representative of a repeating signature group
             parent = tag.parent
@@ -586,8 +627,9 @@ def _aggressive_trim(soup: BeautifulSoup, max_bytes: int) -> str:
             same = [c for c in siblings if _signature(c) == _signature(tag)]
             if len(same) > 1 and tag is same[-1]:
                 tag.decompose()
+                nbytes = _byte_len(soup)
 
-    _trim_main_sections_for_budget(soup, max_bytes)
+    nbytes = _trim_main_sections_for_budget(soup, max_bytes, current_bytes=nbytes)
     html = _serialize(soup)
     raw = html.encode("utf-8")
     if len(raw) > max_bytes:
@@ -598,6 +640,31 @@ def _aggressive_trim(soup: BeautifulSoup, max_bytes: int) -> str:
         cut = raw[: max_bytes - 20]
         html = cut.decode("utf-8", errors="ignore") + "<!-- truncated -->"
     return html
+
+
+def _prune_dom_impl(
+    html: str,
+    max_bytes: int,
+    *,
+    redact: bool,
+) -> tuple[str, RedactionReport | None]:
+    soup = BeautifulSoup(html, "lxml")
+    _strip_chrome(soup)
+    _structure_prune_pass(soup)
+
+    report: RedactionReport | None = None
+    if redact:
+        trimmed = _aggressive_trim(soup, max_bytes)
+        redacted, report = redact_html(trimmed)
+        out_bytes = len(redacted.encode("utf-8"))
+        if out_bytes <= max_bytes:
+            return redacted, report
+        soup = BeautifulSoup(redacted, "lxml")
+        _strip_chrome(soup)
+        _structure_prune_pass(soup)
+        return _aggressive_trim(soup, max_bytes), report
+
+    return _aggressive_trim(soup, max_bytes), report
 
 
 def prune_dom(
@@ -613,33 +680,17 @@ def prune_dom(
     and repeating card/item subtrees (keeping 2–3 representatives), and retains
     short sample leaf text so repair can see title/price formatting.
 
-    When ``redact`` is True (default), PII/secrets are masked first via
-    :func:`redact_html`.
+    When ``redact`` is True (default), structural chrome removal and budget
+    trimming run before :func:`redact_html` so redaction regexes are not
+    applied to multi-megabyte ``<script>`` / ``<style>`` blocks.
     """
     if html is None:
         raise TypeError("html must be a string")
     if max_bytes < 64:
         raise ValueError("max_bytes must be >= 64")
 
-    working = html
-    if redact:
-        working, _ = redact_html(working)
-
-    soup = BeautifulSoup(working, "lxml")
-    _strip_chrome(soup)
-    _promote_main(soup)
-    # Drop promo / nav sections and move listing grids first before size-driven pruning.
-    _prioritize_main_listings(soup)
-    _walk_prune(soup)
-
-    # Also collapse top-level repetitive lists / grids
-    root: Tag | BeautifulSoup = soup.body if soup.body else soup
-    if isinstance(root, Tag):
-        _collapse_siblings(root)
-        for child in list(root.find_all(True, recursive=False)):
-            _collapse_siblings(child)
-
-    return _aggressive_trim(soup, max_bytes)
+    pruned, _ = _prune_dom_impl(html, max_bytes, redact=redact)
+    return pruned
 
 
 def prune_dom_with_stats(
@@ -650,11 +701,7 @@ def prune_dom_with_stats(
 ) -> dict:
     """Convenience helper returning pruned HTML plus size stats."""
     original = len(html.encode("utf-8"))
-    redacted_html = html
-    report = None
-    if redact:
-        redacted_html, report = redact_html(html)
-    pruned = prune_dom(redacted_html if redact else html, max_bytes=max_bytes, redact=False)
+    pruned, report = _prune_dom_impl(html, max_bytes, redact=redact)
     out = {
         "html": pruned,
         "original_bytes": original,
