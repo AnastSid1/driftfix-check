@@ -8,8 +8,6 @@
 
 Open-source Python SDK & CLI to detect **silent web scraper drift**, classify failure causes deterministically, and prune/redact HTML **locally** before anything leaves a developer's machine.
 
-![driftfix-check terminal demo](assets/demo.gif)
-
 ## Why
 
 Scrapers fail quietly: HTTP 200 pages that still return 0 items, null price spikes after a CSS class rename, or Cloudflare challenges that look like “success.” `driftfix-check` validates the **output boundary** of any Python scraper and tells you *why* it failed — without sending HTML, cookies, or credentials anywhere.
