@@ -24,7 +24,7 @@ from driftfix_check.models import (
 from driftfix_check.prune import prune_dom, prune_dom_with_stats
 from driftfix_check.redact import redact_html
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     "CheckResult",
