@@ -25,7 +25,7 @@ Scrapers fail quietly: HTTP 200 pages that still return 0 items, null price spik
 pip install driftfix-check
 ```
 
-Published on PyPI as **[driftfix-check](https://pypi.org/project/driftfix-check/)** (v0.1.0). For contributors:
+Published on PyPI as **[driftfix-check](https://pypi.org/project/driftfix-check/)** (v0.1.1). For contributors:
 
 ```bash
 git clone https://github.com/AnastSid1/driftfix-check.git
@@ -40,7 +40,7 @@ Requires **Python 3.10+**. Runtime deps are intentionally small: `beautifulsoup4
 Add a step after your scraper writes `items.json` (and optional HTML for classification):
 
 ```yaml
-- uses: AnastSid1/driftfix-check@v0.1.0
+- uses: AnastSid1/driftfix-check@v0.1.1
   with:
     items-file: output/items.json
     schema-file: .driftfix.yml
